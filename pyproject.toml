@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "energy-storage-project"
 version = "0.1.0"
 description = "Energy storage valuation via LSMC and RL dispatch"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 [tool.setuptools.packages.find]
 include = ["src", "src.*"]
