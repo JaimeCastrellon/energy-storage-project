@@ -73,3 +73,28 @@ def test_duplicate_utc_rows_dropped_with_warning():
         cleaned = clean_pjm_lmp_data(raw)
 
     assert len(cleaned) == 1
+
+
+def test_iso_and_export_formats_parse_to_same_index():
+
+    export = pd.DataFrame({
+        "datetime_beginning_utc": ["11/2/2025 5:00:00 AM", "11/2/2025 6:00:00 PM"],
+        "total_lmp_da": [44.15, 39.914945],
+    })
+    iso = pd.DataFrame({
+        "datetime_beginning_utc": ["2025-11-02T05:00:00", "2025-11-02T18:00:00"],
+        "total_lmp_da": [44.15, 39.914945],
+    })
+
+    pd.testing.assert_frame_equal(clean_pjm_lmp_data(iso), clean_pjm_lmp_data(export))
+
+
+def test_unparseable_timestamp_raises():
+
+    raw = pd.DataFrame({
+        "datetime_beginning_utc": ["not a date"],
+        "total_lmp_da": [44.15],
+    })
+
+    with pytest.raises(ValueError):
+        clean_pjm_lmp_data(raw)
