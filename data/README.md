@@ -28,6 +28,16 @@ placeholder files are tracked). Historical price data is:
    ```
    Use `--source pjm` or `--source eia` to fetch only one.
 
+## PJM terms of use
+
+- **Rate limit:** non-members may make at most 6 Data Miner requests per minute.
+  The PJM client waits 10.5 s between requests to stay under it, so a
+  multi-year pull takes a minute or two.
+- **No redistribution:** PJM Data Miner data is for internal use only.
+  Redistributing it, or data derived from it, requires a PJM Redistribution
+  License. That is why `raw/` and `processed/` are gitignored — never commit
+  them or publish the files.
+
 ## Files produced
 
 | Source | Raw (`raw/`) | Processed (`processed/`) |
