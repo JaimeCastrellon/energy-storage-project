@@ -13,5 +13,24 @@ placeholder files are tracked). Historical price data is:
 
 ## To populate
 
-Run the data pipeline scripts in `src/data_pipeline/` (Phase 1) once they exist.
-Each script documents which API it hits and what date range it pulls.
+1. Get free API keys:
+   - **PJM Data Miner 2**: create an account at apiportal.pjm.com and copy your
+     subscription key.
+   - **EIA**: register at https://www.eia.gov/opendata/ — the key is emailed to you.
+2. Export them in your shell (never commit them):
+   ```bash
+   export PJM_API_KEY="your-pjm-key"
+   export EIA_API_KEY="your-eia-key"
+   ```
+3. From the repo root:
+   ```bash
+   python -m src.data_pipeline.fetch --start 2025-09-18 --end 2026-09-18
+   ```
+   Use `--source pjm` or `--source eia` to fetch only one.
+
+## Files produced
+
+| Source | Raw (`raw/`) | Processed (`processed/`) |
+|---|---|---|
+| PJM Western Hub day-ahead hourly LMP | `pjm_western_hub_da_<start>_to_<end>.csv` | same name, `.parquet`, indexed by UTC hour |
+| EIA Henry Hub daily spot price ($/MMBtu) | `henry_hub_daily_<start>_to_<end>.csv` | same name, `.parquet`, indexed by trade date |
