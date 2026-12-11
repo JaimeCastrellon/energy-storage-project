@@ -83,6 +83,25 @@ def test_fetch_raises_on_api_error_payload():
         )
 
 
+def test_fetch_series_uses_given_route_series_and_frequency():
+
+    session = FakeSession([{"response": {"total": "1", "data": [
+        {"period": "2024-02-02", "series": "NW2_EPG0_SWO_R48_BCF", "value": "2584"}
+    ]}}])
+
+    df = eia_api.fetch_series(
+        eia_api.STORAGE_ROUTE, eia_api.LOWER48_STORAGE_SERIES, "weekly",
+        date(2024, 2, 1), date(2024, 2, 8),
+        api_key="test-key", session=session, pause_seconds=0,
+    )
+
+    call = session.calls[0]
+    assert call["url"] == "https://api.eia.gov/v2/natural-gas/stor/wkly/data/"
+    assert call["params"]["frequency"] == "weekly"
+    assert call["params"]["facets[series][]"] == "NW2_EPG0_SWO_R48_BCF"
+    assert df["value"].tolist() == ["2584"]
+
+
 def test_fetch_without_key_raises(monkeypatch):
 
     monkeypatch.delenv("EIA_API_KEY", raising=False)
