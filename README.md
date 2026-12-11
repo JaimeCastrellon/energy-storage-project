@@ -1,6 +1,6 @@
 # Energy Storage Valuation & RL Dispatch
 
-**Status:** Early build — Phase 1 (data pipeline) in progress.
+**Status:** Phase 1 (data pipeline) complete — Phase 2 (price model calibration) next.
 
 ## What this project does
 
@@ -55,7 +55,7 @@ cmake --build .
 ## Status / Roadmap
 
 - [x] Repo scaffold
-- [ ] Phase 1: Data pipeline (EIA/PJM ingestion + cleaning)
+- [x] Phase 1: Data pipeline (EIA/PJM ingestion + cleaning)
 - [ ] Phase 2: Price model calibration
 - [ ] Phase 3: LSMC valuation engine (Python prototype → C++ port)
 - [ ] Phase 4: Forecasting layer
