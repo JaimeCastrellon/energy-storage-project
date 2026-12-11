@@ -6,6 +6,7 @@ Docs: Data Miner API Guide (apiportal.pjm.com). Key facts used here:
 - rowCount max 50,000 per request; startRow is one-based
 - A date-range filter must span less than 366 days
 - format=csv + download=true returns the same CSV layout as the website export
+- Non-members may make at most 6 data connections per minute (API portal terms)
 """
 
 import io
@@ -22,6 +23,8 @@ WESTERN_HUB_PNODE_ID = 51288
 MAX_ROWS_PER_REQUEST = 50_000
 MAX_DAYS_PER_REQUEST = 365
 API_KEY_ENV_VAR = "PJM_API_KEY"
+# 6 requests/minute for non-members = one every 10 s; small margin on top.
+NON_MEMBER_SECONDS_BETWEEN_REQUESTS = 10.5
 
 
 def _get_api_key(api_key):
@@ -57,15 +60,20 @@ def fetch_da_lmps(
     pnode_id: int = WESTERN_HUB_PNODE_ID,
     api_key: str = None,
     session=None,
-    pause_seconds: float = 1.0,
+    pause_seconds: float = NON_MEMBER_SECONDS_BETWEEN_REQUESTS,
 ) -> pd.DataFrame:
-    """Download day-ahead hourly LMPs for one pnode between start and end (inclusive, EPT days)."""
+    """Download day-ahead hourly LMPs for one pnode between start and end (inclusive, EPT days).
+
+    Waits pause_seconds between requests (not before the first) to stay under
+    PJM's non-member limit of 6 requests per minute.
+    """
     key = _get_api_key(api_key)
     http = session or requests.Session()
     url = f"{BASE_URL}/{DA_LMP_FEED}"
     headers = {"Ocp-Apim-Subscription-Key": key}
 
     frames = []
+    first_request = True
     for window_start, window_end in date_windows(start, end):
         start_row = 1
         while True:
@@ -80,6 +88,10 @@ def fetch_da_lmps(
                 "format": "csv",
                 "download": "true",
             }
+            if not first_request:
+                time.sleep(pause_seconds)
+            first_request = False
+
             response = http.get(url, headers=headers, params=params, timeout=60)
             response.raise_for_status()
 
@@ -91,9 +103,6 @@ def fetch_da_lmps(
             if len(page) < MAX_ROWS_PER_REQUEST:
                 break
             start_row += MAX_ROWS_PER_REQUEST
-            time.sleep(pause_seconds)
-
-        time.sleep(pause_seconds)
 
     if not frames:
         return pd.DataFrame()
