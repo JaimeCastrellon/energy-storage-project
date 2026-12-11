@@ -39,3 +39,19 @@ def clean_pjm_lmp_data(df: pd.DataFrame) -> pd.DataFrame:
             df = df.drop(columns = col)
 
     return df
+
+
+def clean_henry_hub(df: pd.DataFrame) -> pd.DataFrame:
+    """Turn raw EIA rows into a daily price table indexed by trade date.
+
+    Output has one column, henry_hub_usd_mmbtu. Rows with no price are dropped.
+    """
+    out = pd.DataFrame({
+        "date": pd.to_datetime(df["period"], format="%Y-%m-%d"),
+        "henry_hub_usd_mmbtu": pd.to_numeric(df["value"], errors="coerce"),
+    })
+
+    out = out.dropna(subset=["henry_hub_usd_mmbtu"])
+    out = out.sort_values("date").drop_duplicates(subset=["date"])
+
+    return out.set_index("date")
