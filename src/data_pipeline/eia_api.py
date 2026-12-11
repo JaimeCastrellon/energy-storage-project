@@ -6,8 +6,9 @@ Docs: https://www.eia.gov/opendata/documentation.php. Key facts used here:
 - At most 5,000 rows per JSON response; page with offset/length
 - Values are returned as strings; response.total is the full row count
 
-The route and series id below are the expected location of the Henry Hub daily
-spot series (RNGWHHD). Confirm them against the API's metadata on the first run.
+The route and series id below return "Henry Hub Natural Gas Spot Price" in $/MMBTU
+(series RNGWHHD, process "Spot Price"). Only trading days are returned: no weekends
+or holidays.
 """
 
 import os
