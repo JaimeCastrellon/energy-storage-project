@@ -1,6 +1,6 @@
 import pandas as pd
 import pytest
-from src.data_pipeline.cleaning import clean_pjm_lmp_data
+from src.data_pipeline.cleaning import clean_henry_hub, clean_pjm_lmp_data
 
 def test_dst_fallback_hour_not_lost():
 
@@ -98,3 +98,18 @@ def test_unparseable_timestamp_raises():
 
     with pytest.raises(ValueError):
         clean_pjm_lmp_data(raw)
+
+
+def test_henry_hub_cleaned_to_sorted_numeric_daily_prices():
+
+    raw = pd.DataFrame({
+        "period": ["2025-09-19", "2025-09-18", "2025-09-18", "2025-09-22"],
+        "series": ["RNGWHHD"] * 4,
+        "value": ["3.05", "3.12", "3.12", None],
+    })
+
+    cleaned = clean_henry_hub(raw)
+
+    assert list(cleaned.columns) == ["henry_hub_usd_mmbtu"]
+    assert cleaned.index.tolist() == [pd.Timestamp("2025-09-18"), pd.Timestamp("2025-09-19")]
+    assert cleaned["henry_hub_usd_mmbtu"].tolist() == [3.12, 3.05]
