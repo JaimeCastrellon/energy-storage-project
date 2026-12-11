@@ -4,13 +4,22 @@ import pandas as pd
 
 EXPECTED_EMPTY_HUB_COLUMNS = ["voltage", "equipment", "zone"]
 
+PJM_EXPORT_TIME_FORMAT = "%m/%d/%Y %I:%M:%S %p"
+
+
+def _parse_pjm_utc(values: pd.Series) -> pd.Series:
+    """Parse PJM UTC timestamps from the website export format or ISO 8601."""
+    try:
+        return pd.to_datetime(values, format=PJM_EXPORT_TIME_FORMAT, utc=True)
+    except ValueError:
+        return pd.to_datetime(values, format="ISO8601", utc=True)
+
+
 def clean_pjm_lmp_data(df: pd.DataFrame) -> pd.DataFrame:
 
     df = df.copy()
 
-    df["datetime_beginning_utc"] = pd.to_datetime(
-        df["datetime_beginning_utc"], format="%m/%d/%Y %I:%M:%S %p", utc=True
-    )
+    df["datetime_beginning_utc"] = _parse_pjm_utc(df["datetime_beginning_utc"])
 
     df = df.sort_values("datetime_beginning_utc")
 
