@@ -115,6 +115,26 @@ def test_fetch_empty_response_returns_empty_frame():
     assert df.empty
 
 
+def test_fetch_waits_between_requests_but_not_before_first(monkeypatch):
+
+    sleeps = []
+    monkeypatch.setattr(pjm_api.time, "sleep", sleeps.append)
+    row = "9/18/2025 4:00:00 AM,9/18/2025 12:00:00 AM,51288,30.5\n"
+    session = FakeSession([CSV_HEADER + row, CSV_HEADER + row])
+
+    pjm_api.fetch_da_lmps(
+        date(2024, 1, 1), date(2024, 12, 31), api_key="test-key", session=session,
+    )
+
+    assert len(session.calls) == 2
+    assert sleeps == [pjm_api.NON_MEMBER_SECONDS_BETWEEN_REQUESTS]
+
+
+def test_default_pause_keeps_under_six_requests_per_minute():
+
+    assert 60 / pjm_api.NON_MEMBER_SECONDS_BETWEEN_REQUESTS <= 6
+
+
 def test_fetch_without_key_raises(monkeypatch):
 
     monkeypatch.delenv("PJM_API_KEY", raising=False)
