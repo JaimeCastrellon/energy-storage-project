@@ -21,6 +21,10 @@ import requests
 BASE_URL = "https://api.eia.gov/v2"
 HENRY_HUB_ROUTE = "natural-gas/pri/fut"
 HENRY_HUB_SERIES = "RNGWHHD"
+# NYMEX NG futures settlements, contracts 1-3 (EIA stopped publishing these after 2024-04-05).
+NG_FUTURES_SERIES = {"c1": "RNGC1", "c2": "RNGC2", "c3": "RNGC3"}
+STORAGE_ROUTE = "natural-gas/stor/wkly"
+LOWER48_STORAGE_SERIES = "NW2_EPG0_SWO_R48_BCF"  # working gas, Bcf, week ending Friday
 MAX_ROWS_PER_REQUEST = 5_000
 API_KEY_ENV_VAR = "EIA_API_KEY"
 
@@ -42,18 +46,35 @@ def fetch_henry_hub(
     pause_seconds: float = 0.5,
 ) -> pd.DataFrame:
     """Download daily Henry Hub spot prices between start and end (inclusive)."""
+    return fetch_series(
+        HENRY_HUB_ROUTE, HENRY_HUB_SERIES, "daily", start, end,
+        api_key=api_key, session=session, pause_seconds=pause_seconds,
+    )
+
+
+def fetch_series(
+    route: str,
+    series: str,
+    frequency: str,
+    start: date,
+    end: date,
+    api_key: str = None,
+    session=None,
+    pause_seconds: float = 0.5,
+) -> pd.DataFrame:
+    """Download one EIA v2 series (raw rows) between start and end (inclusive)."""
     key = _get_api_key(api_key)
     http = session or requests.Session()
-    url = f"{BASE_URL}/{HENRY_HUB_ROUTE}/data/"
+    url = f"{BASE_URL}/{route}/data/"
 
     rows = []
     offset = 0
     while True:
         params = {
             "api_key": key,
-            "frequency": "daily",
+            "frequency": frequency,
             "data[0]": "value",
-            "facets[series][]": HENRY_HUB_SERIES,
+            "facets[series][]": series,
             "start": f"{start:%Y-%m-%d}",
             "end": f"{end:%Y-%m-%d}",
             "sort[0][column]": "period",
