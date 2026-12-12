@@ -1,0 +1,116 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.models.price_model import (
+    PriceModelParams,
+    fit,
+    fit_ar1,
+    fit_jump_mixture,
+    seasonal_mean,
+    simulate,
+    split_jumps,
+)
+
+TRUE = PriceModelParams(mu=np.log(3.0), a1=0.06, b1=0.02, a2=0.03, b2=-0.01,
+                        kappa=0.025, sigma=0.03, jump_prob=0.01, jump_mean=0.15, jump_sd=0.10)
+DATES = pd.bdate_range("2000-01-03", periods=252 * 40)
+
+
+def test_seasonal_mean_repeats_every_year_and_has_expected_shape():
+
+    params = PriceModelParams(mu=1.0, a1=0.1, b1=0.0, a2=0.0, b2=0.0,
+                              kappa=0.02, sigma=0.0, jump_prob=0.0, jump_mean=0.0, jump_sd=0.0)
+    f = seasonal_mean(pd.to_datetime(["2021-01-01", "2022-01-01", "2021-07-02"]), params)
+
+    assert np.isclose(f[0], 1.1) and np.isclose(f[1], 1.1)  # same day each year, cos peak
+    assert np.isclose(f[2], 0.9, atol=1e-3)                  # half a year later, trough
+
+
+def test_ar1_recovers_phi_and_residuals():
+
+    rng = np.random.default_rng(0)
+    x = np.zeros(20_000)
+    for t in range(1, len(x)):
+        x[t] = 0.95 * x[t - 1] + rng.normal()
+    phi, resid = fit_ar1(x)
+
+    assert abs(phi - 0.95) < 0.005
+    assert np.isclose(resid.std(), 1.0, atol=0.02)
+
+
+def test_split_jumps_finds_planted_outliers():
+
+    rng = np.random.default_rng(1)
+    resid = rng.normal(0, 1, 5000)
+    planted = rng.choice(5000, 25, replace=False)
+    resid[planted] += 10
+    jumps = split_jumps(resid, threshold=4)
+
+    assert jumps[planted].all()
+    assert jumps.sum() <= 30  # very few false positives
+
+
+def test_simulate_is_reproducible_and_positive():
+
+    a = simulate(TRUE, DATES[:300], n_paths=5, seed=42)
+    b = simulate(TRUE, DATES[:300], n_paths=5, seed=42)
+
+    assert a.shape == (300, 5) and (a > 0).all().all()
+    pd.testing.assert_frame_equal(a, b)
+
+
+def test_simulate_mean_reverts_to_seasonal_mean():
+
+    no_jumps = PriceModelParams(**{**TRUE.__dict__, "jump_prob": 0.0})
+    paths = simulate(no_jumps, DATES[:600], n_paths=2000, x0=1.0, seed=3)  # start far above
+    deviation = np.log(paths).sub(seasonal_mean(DATES[:600], no_jumps), axis=0).mean(axis=1)
+
+    assert np.isclose(deviation.iloc[0], 1.0)
+    # after one half-life the average deviation has roughly halved
+    hl = int(round(no_jumps.half_life_days))
+    assert 0.4 < deviation.iloc[hl] < 0.6
+    assert abs(deviation.iloc[-1]) < 0.05
+
+
+def test_fit_recovers_known_parameters_from_simulated_prices():
+
+    prices = simulate(TRUE, DATES, n_paths=1, seed=7)[0]
+    est = fit(prices)
+
+    assert abs(est.mu - TRUE.mu) < 0.05
+    # ~180 independent observations at this half-life: seasonal se ~0.015, allow 3 se
+    assert abs(est.a1 - TRUE.a1) < 0.045 and abs(est.a2 - TRUE.a2) < 0.045
+    assert abs(est.half_life_days - TRUE.half_life_days) / TRUE.half_life_days < 0.25
+    assert abs(est.sigma - TRUE.sigma) / TRUE.sigma < 0.05
+    assert abs(est.jump_prob - TRUE.jump_prob) / TRUE.jump_prob < 0.35
+    assert abs(est.jump_mean - TRUE.jump_mean) < 0.05
+
+
+def test_fit_rejects_non_positive_prices():
+
+    idx = pd.bdate_range("2020-01-01", periods=500)
+    with pytest.raises(ValueError, match="positive"):
+        fit(pd.Series(np.r_[np.ones(499), 0.0], index=idx))
+
+
+def test_jump_mixture_recovers_small_and_large_jumps():
+
+    rng = np.random.default_rng(5)
+    n = 50_000
+    resid = rng.normal(0, 0.03, n)
+    is_jump = rng.random(n) < 0.02
+    resid[is_jump] += rng.normal(0.10, 0.08, is_jump.sum())  # many jumps are small
+    mix = fit_jump_mixture(resid)
+
+    assert abs(mix["p"] - 0.02) < 0.004
+    assert abs(mix["m"] - 0.10) < 0.015
+    assert abs(mix["sigma"] - 0.03) < 0.001
+
+
+def test_fitted_level_is_not_lifted_by_upward_jumps():
+
+    est = fit(simulate(TRUE, DATES, n_paths=1, seed=11)[0])
+
+    # without the correction mu would be ~ TRUE.mu + p*m/(1-phi) = TRUE.mu + 0.06
+    assert abs(est.mu - TRUE.mu) < 0.03
