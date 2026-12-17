@@ -1,0 +1,132 @@
+"""Calibrate the gas price model to Henry Hub data and check it against history.
+
+    python -m src.models.calibrate \
+        --prices data/processed/henry_hub_daily_1997-01-01_to_2026-12-11.parquet \
+        --start 2010-01-01 --out results/price_model
+
+Writes params.json, validation.csv and plots. The check: simulate many histories of the
+same length and see whether the real one looks like a typical simulated one.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from src.models.price_model import fit, fit_ar1, seasonal_mean, simulate
+
+
+def path_stats(prices: pd.Series, params) -> dict:
+    """Summary statistics used to compare real and simulated price histories."""
+    log_p = np.log(prices)
+    r = log_p.diff().dropna()
+    x = log_p.to_numpy() - seasonal_mean(prices.index, params)
+    phi, _ = fit_ar1(x - x.mean())
+    monthly = pd.Series(x, index=prices.index).groupby(prices.index.month).mean()
+    return {
+        "daily_vol": r.std(),
+        "kurtosis": r.kurt(),
+        "share_moves_over_10pct": (r.abs() > 0.10).mean(),
+        "half_life_days": np.log(2) / -np.log(phi) if 0 < phi < 1 else np.nan,
+        "price_p05": prices.quantile(0.05),
+        "price_median": prices.median(),
+        "price_p95": prices.quantile(0.95),
+        "price_max": prices.max(),
+        "jan_minus_apr_log": (monthly.get(1, np.nan) - monthly.get(4, np.nan))
+        + (seasonal_mean([pd.Timestamp("2021-01-15")], params)[0]
+           - seasonal_mean([pd.Timestamp("2021-04-15")], params)[0]),
+    }
+
+
+def validate(prices: pd.Series, params, n_paths: int = 1000, seed: int = 0) -> pd.DataFrame:
+    """Real statistics vs the 5th/50th/95th percentile across simulated histories."""
+    x0 = float(np.log(prices.iloc[0]) - seasonal_mean(prices.index[:1], params)[0])
+    sims = simulate(params, prices.index, n_paths=n_paths, x0=x0, seed=seed)
+    sim_stats = pd.DataFrame([path_stats(sims[c], params) for c in sims.columns])
+    real = pd.Series(path_stats(prices, params))
+    table = pd.DataFrame({
+        "real": real,
+        "sim_p05": sim_stats.quantile(0.05),
+        "sim_median": sim_stats.median(),
+        "sim_p95": sim_stats.quantile(0.95),
+    })
+    # Where does the real value fall among simulated ones? 0.5 = typical; <0.05 or >0.95 = misfit.
+    table["real_percentile"] = [(sim_stats[k] < real[k]).mean() for k in table.index]
+    return table
+
+
+def plot(prices: pd.Series, params, out: Path, seed: int = 1) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(3, 1, figsize=(10, 11))
+
+    # 1. Real history with its seasonal mean.
+    ax = axes[0]
+    ax.plot(prices.index, prices, lw=0.8, label="Henry Hub spot")
+    ax.plot(prices.index, np.exp(seasonal_mean(prices.index, params)), lw=1.2, label="Model seasonal mean")
+    ax.set_yscale("log")
+    ax.set_title("Henry Hub daily spot price and fitted seasonal mean")
+    ax.set_ylabel("$/MMBtu (log scale)")
+    ax.legend()
+
+    # 2. Three simulated histories next to the real one.
+    ax = axes[1]
+    x0 = float(np.log(prices.iloc[0]) - seasonal_mean(prices.index[:1], params)[0])
+    sims = simulate(params, prices.index, n_paths=3, x0=x0, seed=seed)
+    ax.plot(prices.index, prices, lw=0.8, color="black", label="Real")
+    for c in sims.columns:
+        ax.plot(sims.index, sims[c], lw=0.6, alpha=0.7, label=f"Simulated {c + 1}")
+    ax.set_yscale("log")
+    ax.set_title("Real history vs simulated histories (same model, different random draws)")
+    ax.set_ylabel("$/MMBtu (log scale)")
+    ax.legend(ncol=4, fontsize=8)
+
+    # 3. One-year fan chart from the last real price.
+    ax = axes[2]
+    future = pd.bdate_range(prices.index[-1], periods=253)
+    x_last = float(np.log(prices.iloc[-1]) - seasonal_mean(prices.index[-1:], params)[0])
+    fan = simulate(params, future, n_paths=5000, x0=x_last, seed=seed)
+    q = fan.quantile([0.05, 0.25, 0.5, 0.75, 0.95], axis=1).T
+    ax.fill_between(q.index, q[0.05], q[0.95], alpha=0.2, label="5-95%")
+    ax.fill_between(q.index, q[0.25], q[0.75], alpha=0.4, label="25-75%")
+    ax.plot(q.index, q[0.5], lw=1.2, label="Median")
+    ax.set_title(f"Simulated one-year price distribution from {prices.index[-1]:%Y-%m-%d}")
+    ax.set_ylabel("$/MMBtu")
+    ax.legend()
+
+    fig.tight_layout()
+    fig.savefig(out / "price_model.png", dpi=130)
+    plt.close(fig)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Calibrate and validate the gas price model.")
+    ap.add_argument("--prices", required=True, help="Processed Henry Hub parquet")
+    ap.add_argument("--start", default="2010-01-01")
+    ap.add_argument("--end", default=None)
+    ap.add_argument("--out", default="results/price_model")
+    ap.add_argument("--paths", type=int, default=1000)
+    args = ap.parse_args(argv)
+
+    prices = pd.read_parquet(args.prices).iloc[:, 0].loc[args.start:args.end]
+    params = fit(prices)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    (out / "params.json").write_text(json.dumps(
+        {k: round(float(v), 6) for k, v in params.to_dict().items()}, indent=2) + "\n")
+    table = validate(prices, params, n_paths=args.paths)
+    table.to_csv(out / "validation.csv")
+    plot(prices, params, out)
+
+    print(f"Calibrated on {prices.index[0]:%Y-%m-%d} to {prices.index[-1]:%Y-%m-%d} ({len(prices)} days)")
+    print(json.dumps({k: round(float(v), 4) for k, v in params.to_dict().items()}, indent=2))
+    print(table.round(4).to_string())
+
+
+if __name__ == "__main__":
+    main()
