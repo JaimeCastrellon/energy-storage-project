@@ -2,21 +2,30 @@
 
 Model (one step = one trading day):
 
-    log S_t = f(t) + X_t
+    log S_t = f(t) + X_t + Y_t
     f(t)    = mu + a1 cos(2 pi u) + b1 sin(2 pi u) + a2 cos(4 pi u) + b2 sin(4 pi u)
     X_t+1   = phi X_t + sigma eps_t + J_t        (eps ~ N(0, 1))
+    Y_t+1   = phi_s Y_t + K_t                    (spike factor, optional)
 
 - f(t) is the seasonal mean of the log price; u is the fraction of the calendar year.
 - X_t is the deviation from it. phi = exp(-kappa) < 1 pulls X back toward 0 (mean
   reversion): this is the exact daily discretisation of an Ornstein-Uhlenbeck process.
 - J_t is a jump: with probability `jump_prob` per day, a N(jump_mean, jump_sd) shock that
-  then decays at the same rate as any other deviation (spikes fade, levels don't stay).
+  then decays at the same rate as any other deviation.
+- Y_t is the spike factor: zero most days; with probability `spike_prob` it jumps UP by
+  K_t = spike_floor + Exponential(spike_mean), then decays fast (phi_s = exp(-spike_kappa),
+  a half-life of days rather than weeks). This reproduces needle-like price spikes
+  (Uri 2021, Jan 2026) that one slow factor can't. With spike_prob = 0 the model is the
+  one-factor model above.
 
 Calibration:
 1. Fit f(t) by least squares on log prices.
 2. Regress X_t+1 on X_t to get phi (so kappa and the half-life).
-3. Split the regression residuals into ordinary shocks and jumps with a robust threshold;
+3. Split the regression residuals into ordinary shocks and jumps with an EM mixture;
    sigma comes from the ordinary shocks, the jump parameters from the rest.
+With spikes: before step 2, short-lived excursions far above the local (rolling-median)
+level are separated into Y; the spike frequency, size and decay are fitted from them,
+and steps 2-3 run on what remains (X).
 """
 
 from dataclasses import asdict, dataclass
@@ -39,6 +48,14 @@ class PriceModelParams:
     jump_prob: float      # probability of a jump on a given day
     jump_mean: float      # mean jump size in log price
     jump_sd: float        # sd of jump size
+    spike_prob: float = 0.0     # probability a spike starts on a given day
+    spike_floor: float = 0.0    # minimum spike size (log price): the detection threshold
+    spike_mean: float = 0.0     # mean size above the floor (exponential)
+    spike_kappa: float = 1.0    # spike decay speed per trading day
+
+    @property
+    def phi_spike(self) -> float:
+        return float(np.exp(-self.spike_kappa))
 
     @property
     def phi(self) -> float:
@@ -53,7 +70,15 @@ class PriceModelParams:
         d["half_life_days"] = self.half_life_days
         d["annual_vol"] = self.sigma * np.sqrt(TRADING_DAYS_PER_YEAR)
         d["jumps_per_year"] = self.jump_prob * TRADING_DAYS_PER_YEAR
+        d["spikes_per_year"] = self.spike_prob * TRADING_DAYS_PER_YEAR
+        d["spike_half_life_days"] = float(np.log(2) / self.spike_kappa)
         return d
+
+    @property
+    def spike_level_mean(self) -> float:
+        """Long-run average of Y (spikes are only upward, so it is above zero)."""
+        size = self.spike_floor + self.spike_mean
+        return self.spike_prob * size / (1 - self.phi_spike)
 
 
 def _year_fraction(dates) -> np.ndarray:
@@ -143,8 +168,69 @@ def fit_jump_mixture(resid: np.ndarray, threshold: float = 4.0, max_iter: int = 
     return {"c": float(c), "sigma": float(sigma), "p": float(p), "m": float(m), "s": float(s)}
 
 
-def fit(prices: pd.Series, jump_threshold: float = 4.0) -> PriceModelParams:
-    """Calibrate the model to a daily price series (trading days only, prices > 0)."""
+def split_spikes(x: np.ndarray, window: int = 21, threshold: float = 3.0,
+                 max_length: int = 10) -> tuple[np.ndarray, float]:
+    """Separate short-lived upward spikes from a deviation series.
+
+    A day is in a spike when x is more than `threshold` robust sds above the rolling median
+    of the surrounding `window` days. Runs longer than `max_length` days are level shifts,
+    not spikes, and are left alone. Returns (Y, floor): Y holds the spike part (the excess
+    over the local median) on spike days and 0 elsewhere; floor is the detection threshold
+    in log-price units.
+    """
+    s = pd.Series(x)
+    local = s.rolling(window, center=True, min_periods=window // 4).median().to_numpy()
+    excess = x - local
+    mad = np.median(np.abs(excess - np.median(excess)))
+    floor = threshold * 1.4826 * mad
+    flagged = excess > floor
+
+    # Once a spike is found, follow its decay until it is back within one robust sd of the
+    # local level; otherwise the tail left in X looks like a sudden drop (a fake jump).
+    tail = floor / threshold
+    y = np.zeros_like(x)
+    i = 0
+    while i < len(x):
+        if flagged[i]:
+            j = i
+            while j < len(x) and flagged[j]:
+                j += 1
+            if j - i <= max_length:
+                while j < len(x) and j - i < max_length and excess[j] > tail and excess[j] < excess[j - 1]:
+                    j += 1
+                y[i:j] = excess[i:j]
+            i = j
+        else:
+            i += 1
+    return y, float(floor)
+
+
+def fit_spikes(y: np.ndarray, floor: float) -> dict:
+    """Spike frequency, size above the floor, and decay from a spike series Y."""
+    on = y > 0
+    starts = on & ~np.r_[False, on[:-1]]
+    if starts.sum() < 2:
+        return {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
+    # Decay: regress Y[t+1] on Y[t] over spike days (Y[t+1] = 0 once a spike has ended),
+    # excluding next-day values that are new spike starts.
+    t = np.flatnonzero(on[:-1] & ~starts[1:])
+    phi_s = float(y[t] @ y[t + 1] / (y[t] @ y[t]))
+    phi_s = min(max(phi_s, 1e-3), 0.99)
+    # Exponential sizes are memoryless: the excess of observed starts over the floor
+    # estimates the mean of the exponential part.
+    return {
+        "spike_prob": float(starts.mean()),
+        "spike_floor": floor,
+        "spike_mean": float(max((y[starts] - floor).mean(), 1e-6)),
+        "spike_kappa": float(-np.log(phi_s)),
+    }
+
+
+def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) -> PriceModelParams:
+    """Calibrate the model to a daily price series (trading days only, prices > 0).
+
+    spikes=True separates a fast spike factor before fitting the slow factor.
+    """
     prices = prices.dropna().sort_index()
     if (prices <= 0).any():
         raise ValueError("Prices must be positive to take logs")
@@ -152,43 +238,57 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0) -> PriceModelParams:
     coef = fit_seasonal(log_p)
     x = log_p.to_numpy() - _seasonal_design(log_p.index) @ coef
 
+    spike = {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
+    if spikes:
+        y, floor = split_spikes(x)
+        spike = fit_spikes(y, floor)
+        x = x - y
+        x = x - x.mean()  # remaining slow factor, centred
+
     phi, resid = fit_ar1(x)
     if not 0 < phi < 1:
         raise ValueError(f"No mean reversion found (phi = {phi:.4f})")
     mix = fit_jump_mixture(resid, jump_threshold)
 
-    # Upward jumps lift the long-run average of X by p*m/(1 - phi); the seasonal fit
-    # absorbed that lift into mu. Remove it so simulation (which adds jumps) isn't biased up.
-    coef = coef.copy()
-    coef[0] -= mix["p"] * mix["m"] / (1 - phi)
-
-    return PriceModelParams(
+    params = PriceModelParams(
         *map(float, coef),
         kappa=float(-np.log(phi)),
         sigma=mix["sigma"],
         jump_prob=mix["p"],
         jump_mean=mix["m"],
         jump_sd=mix["s"],
+        **spike,
     )
+    # Upward jumps and spikes lift the long-run average log price; the seasonal fit
+    # absorbed that lift into mu. Remove it so simulation (which adds them) isn't biased up.
+    params.mu -= mix["p"] * mix["m"] / (1 - phi) + params.spike_level_mean
+    return params
 
 
 def simulate(params: PriceModelParams, dates, n_paths: int, x0: float = 0.0,
              seed: int | None = None) -> pd.DataFrame:
     """Simulate price paths on the given trading dates. Rows = dates, columns = paths.
 
-    x0 is the starting deviation from the seasonal mean (log terms) on the first date.
+    x0 is the starting deviation from the seasonal mean (log terms) on the first date;
+    the spike factor starts at zero.
     """
     dates = pd.DatetimeIndex(dates)
     rng = np.random.default_rng(seed)
     n = len(dates)
     x = np.empty((n, n_paths))
+    y = np.zeros((n, n_paths))
     x[0] = x0
-    phi = params.phi
+    phi, phi_s = params.phi, params.phi_spike
     for t in range(1, n):
         shock = params.sigma * rng.standard_normal(n_paths)
         jump = rng.random(n_paths) < params.jump_prob
         if jump.any():
             shock[jump] += rng.normal(params.jump_mean, params.jump_sd, jump.sum())
         x[t] = phi * x[t - 1] + shock
-    log_p = seasonal_mean(dates, params)[:, None] + x
+        if params.spike_prob > 0:
+            spike = rng.random(n_paths) < params.spike_prob
+            y[t] = phi_s * y[t - 1]
+            if spike.any():
+                y[t, spike] += params.spike_floor + rng.exponential(params.spike_mean, spike.sum())
+    log_p = seasonal_mean(dates, params)[:, None] + x + y
     return pd.DataFrame(np.exp(log_p), index=dates)
