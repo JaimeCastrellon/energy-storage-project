@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 
 TRADING_DAYS_PER_YEAR = 252
+SPIKE_THRESHOLD = 4.0  # robust sds above the local median that mark a spike day
 
 
 @dataclass
@@ -168,7 +169,7 @@ def fit_jump_mixture(resid: np.ndarray, threshold: float = 4.0, max_iter: int = 
     return {"c": float(c), "sigma": float(sigma), "p": float(p), "m": float(m), "s": float(s)}
 
 
-def split_spikes(x: np.ndarray, window: int = 21, threshold: float = 3.0,
+def split_spikes(x: np.ndarray, window: int = 21, threshold: float = SPIKE_THRESHOLD,
                  max_length: int = 10) -> tuple[np.ndarray, float]:
     """Separate short-lived upward spikes from a deviation series.
 
@@ -205,23 +206,35 @@ def split_spikes(x: np.ndarray, window: int = 21, threshold: float = 3.0,
     return y, float(floor)
 
 
-def fit_spikes(y: np.ndarray, floor: float) -> dict:
-    """Spike frequency, size above the floor, and decay from a spike series Y."""
+def fit_spikes(y: np.ndarray, noise_sd: float, cutoff_sds: float = 2.0) -> dict:
+    """Spike-jump frequency, size and decay from a spike series Y.
+
+    Real spikes often ramp up over several days (a cold snap builds) before collapsing,
+    so a spike episode can contain several spike jumps:
+    1. Decay phi_s: regress Y[t+1] on Y[t] using only falling days inside an episode
+       (after the peak), so ramp-up days don't pollute it.
+    2. Jumps: K[t] = Y[t] - phi_s * Y[t-1] on spike days. Ordinary noise makes a decaying
+       spike wobble, so only K above `cutoff_sds` noise sds counts as a new jump.
+       Sizes are cutoff + Exponential(mean excess): exponentials are memoryless, so the
+       average excess over the cutoff estimates the mean.
+    """
     on = y > 0
-    starts = on & ~np.r_[False, on[:-1]]
-    if starts.sum() < 2:
+    prev = np.r_[0.0, y[:-1]]
+    falling = on & (prev > 0) & (y <= prev)
+    if falling.sum() < 2:
         return {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
-    # Decay: regress Y[t+1] on Y[t] over spike days (Y[t+1] = 0 once a spike has ended),
-    # excluding next-day values that are new spike starts.
-    t = np.flatnonzero(on[:-1] & ~starts[1:])
-    phi_s = float(y[t] @ y[t + 1] / (y[t] @ y[t]))
+    t = np.flatnonzero(falling)
+    phi_s = float(prev[t] @ y[t] / (prev[t] @ prev[t]))
     phi_s = min(max(phi_s, 1e-3), 0.99)
-    # Exponential sizes are memoryless: the excess of observed starts over the floor
-    # estimates the mean of the exponential part.
+    k = np.where(on, y - phi_s * prev, 0.0)
+    cutoff = cutoff_sds * noise_sd
+    jumps = k > cutoff
+    if not jumps.any():
+        return {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
     return {
-        "spike_prob": float(starts.mean()),
-        "spike_floor": floor,
-        "spike_mean": float(max((y[starts] - floor).mean(), 1e-6)),
+        "spike_prob": float(jumps.mean()),
+        "spike_floor": float(cutoff),
+        "spike_mean": float((k[jumps] - cutoff).mean()),
         "spike_kappa": float(-np.log(phi_s)),
     }
 
@@ -241,7 +254,7 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) ->
     spike = {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
     if spikes:
         y, floor = split_spikes(x)
-        spike = fit_spikes(y, floor)
+        spike = fit_spikes(y, noise_sd=floor / SPIKE_THRESHOLD)
         x = x - y
         x = x - x.mean()  # remaining slow factor, centred
 
