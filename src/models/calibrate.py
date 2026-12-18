@@ -4,7 +4,8 @@
         --prices data/processed/henry_hub_daily_1997-01-01_to_2026-12-11.parquet \
         --start 2010-01-01 --out results/price_model
 
-Writes params.json, validation.csv and plots. The check: simulate many histories of the
+Fits the one-factor and two-factor (with spikes) models and writes, for each,
+params_<model>.json, validation_<model>.csv and price_model_<model>.png. The check: simulate many histories of the
 same length and see whether the real one looks like a typical simulated one.
 """
 
@@ -57,7 +58,7 @@ def validate(prices: pd.Series, params, n_paths: int = 1000, seed: int = 0) -> p
     return table
 
 
-def plot(prices: pd.Series, params, out: Path, seed: int = 1) -> None:
+def plot(prices: pd.Series, params, out: Path, name: str = "model", seed: int = 1) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -99,7 +100,7 @@ def plot(prices: pd.Series, params, out: Path, seed: int = 1) -> None:
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig(out / "price_model.png", dpi=130)
+    fig.savefig(out / f"price_model_{name}.png", dpi=130)
     plt.close(fig)
 
 
@@ -110,22 +111,26 @@ def main(argv=None):
     ap.add_argument("--end", default=None)
     ap.add_argument("--out", default="results/price_model")
     ap.add_argument("--paths", type=int, default=1000)
+    ap.add_argument("--model", choices=["one", "two", "both"], default="both",
+                    help="one = slow factor only, two = slow + spike factor")
     args = ap.parse_args(argv)
 
     prices = pd.read_parquet(args.prices).iloc[:, 0].loc[args.start:args.end]
-    params = fit(prices)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-
-    (out / "params.json").write_text(json.dumps(
-        {k: round(float(v), 6) for k, v in params.to_dict().items()}, indent=2) + "\n")
-    table = validate(prices, params, n_paths=args.paths)
-    table.to_csv(out / "validation.csv")
-    plot(prices, params, out)
-
     print(f"Calibrated on {prices.index[0]:%Y-%m-%d} to {prices.index[-1]:%Y-%m-%d} ({len(prices)} days)")
-    print(json.dumps({k: round(float(v), 4) for k, v in params.to_dict().items()}, indent=2))
-    print(table.round(4).to_string())
+
+    names = {"one": ["one_factor"], "two": ["two_factor"], "both": ["one_factor", "two_factor"]}[args.model]
+    for name in names:
+        params = fit(prices, spikes=(name == "two_factor"))
+        (out / f"params_{name}.json").write_text(json.dumps(
+            {k: round(float(v), 6) for k, v in params.to_dict().items()}, indent=2) + "\n")
+        table = validate(prices, params, n_paths=args.paths)
+        table.to_csv(out / f"validation_{name}.csv")
+        plot(prices, params, out, name)
+        print(f"\n=== {name} ===")
+        print(json.dumps({k: round(float(v), 4) for k, v in params.to_dict().items()}, indent=2))
+        print(table.round(4).to_string())
 
 
 if __name__ == "__main__":
