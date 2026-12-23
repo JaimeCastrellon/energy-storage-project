@@ -145,6 +145,21 @@ def test_spikes_add_large_upward_moves_and_positive_skew():
     assert spiky.skew() > 1                      # moves are lopsided upward
 
 
+def test_same_seed_gives_same_shocks_so_models_differ_only_by_spikes():
+
+    no_spikes = PriceModelParams(**{**SPIKY.__dict__, "spike_prob": 0.0})
+    plain = np.log(simulate(no_spikes, DATES[:3000], n_paths=50, seed=9))
+    spiky = np.log(simulate(SPIKY, DATES[:3000], n_paths=50, seed=9))
+    extra = (spiky - plain).to_numpy()           # should be the spike factor Y alone
+
+    # Y either just decays (K = 0) or takes a new spike of at least the floor.
+    k = extra[1:] - SPIKY.phi_spike * extra[:-1]
+    new = k > 1e-9
+    assert np.allclose(k[~new], 0, atol=1e-9)
+    assert (k[new] >= SPIKY.spike_floor - 1e-9).all()
+    assert abs(new.mean() - SPIKY.spike_prob) < 0.002
+
+
 def test_fit_with_spikes_recovers_spike_and_slow_factor():
 
     est = fit(simulate(SPIKY, DATES, n_paths=1, seed=1)[0], spikes=True)
