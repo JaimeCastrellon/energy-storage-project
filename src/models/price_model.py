@@ -284,6 +284,10 @@ def simulate(params: PriceModelParams, dates, n_paths: int, x0: float = 0.0,
 
     x0 is the starting deviation from the seasonal mean (log terms) on the first date;
     the spike factor starts at zero.
+
+    Every random draw is made each day whether it is used or not, so the same seed gives
+    the same shocks under any parameters (common random numbers): comparing two models
+    on one seed then shows the effect of the parameters, not of different luck.
     """
     dates = pd.DatetimeIndex(dates)
     rng = np.random.default_rng(seed)
@@ -293,15 +297,12 @@ def simulate(params: PriceModelParams, dates, n_paths: int, x0: float = 0.0,
     x[0] = x0
     phi, phi_s = params.phi, params.phi_spike
     for t in range(1, n):
-        shock = params.sigma * rng.standard_normal(n_paths)
-        jump = rng.random(n_paths) < params.jump_prob
-        if jump.any():
-            shock[jump] += rng.normal(params.jump_mean, params.jump_sd, jump.sum())
-        x[t] = phi * x[t - 1] + shock
-        if params.spike_prob > 0:
-            spike = rng.random(n_paths) < params.spike_prob
-            y[t] = phi_s * y[t - 1]
-            if spike.any():
-                y[t, spike] += params.spike_floor + rng.exponential(params.spike_mean, spike.sum())
+        eps, jump_u, jump_z, spike_u, spike_e = (
+            rng.standard_normal(n_paths), rng.random(n_paths), rng.standard_normal(n_paths),
+            rng.random(n_paths), rng.standard_exponential(n_paths))
+        jump = jump_u < params.jump_prob
+        x[t] = phi * x[t - 1] + params.sigma * eps + jump * (params.jump_mean + params.jump_sd * jump_z)
+        spike = spike_u < params.spike_prob
+        y[t] = phi_s * y[t - 1] + spike * (params.spike_floor + params.spike_mean * spike_e)
     log_p = seasonal_mean(dates, params)[:, None] + x + y
     return pd.DataFrame(np.exp(log_p), index=dates)
