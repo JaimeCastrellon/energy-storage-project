@@ -170,20 +170,26 @@ def fit_jump_mixture(resid: np.ndarray, threshold: float = 4.0, max_iter: int = 
 
 
 def split_spikes(x: np.ndarray, window: int = 21, threshold: float = SPIKE_THRESHOLD,
-                 max_length: int = 10) -> tuple[np.ndarray, float]:
+                 max_length: int = 10, scale_window: int = TRADING_DAYS_PER_YEAR
+                 ) -> tuple[np.ndarray, np.ndarray]:
     """Separate short-lived upward spikes from a deviation series.
 
     A day is in a spike when x is more than `threshold` robust sds above the rolling median
     of the surrounding `window` days. Runs longer than `max_length` days are level shifts,
     not spikes, and are left alone. Returns (Y, floor): Y holds the spike part (the excess
-    over the local median) on spike days and 0 elsewhere; floor is the detection threshold
-    in log-price units.
+    over the local median) on spike days and 0 elsewhere; floor is each day's detection
+    threshold in log-price units.
+
+    The robust sd is measured over a rolling `scale_window` (one year by default), not the
+    whole sample: day-to-day noise has roughly doubled since 2020, and one sd for all years
+    flags ordinary 2020s noise as spikes while missing smaller spikes in quiet years.
     """
     s = pd.Series(x)
     local = s.rolling(window, center=True, min_periods=window // 4).median().to_numpy()
     excess = x - local
-    mad = np.median(np.abs(excess - np.median(excess)))
-    floor = threshold * 1.4826 * mad
+    abs_dev = pd.Series(np.abs(excess))
+    mad = abs_dev.rolling(scale_window, center=True, min_periods=scale_window // 4).median()
+    floor = threshold * 1.4826 * mad.bfill().ffill().to_numpy()
     flagged = excess > floor
 
     # Once a spike is found, follow its decay until it is back within one robust sd of the
@@ -197,16 +203,16 @@ def split_spikes(x: np.ndarray, window: int = 21, threshold: float = SPIKE_THRES
             while j < len(x) and flagged[j]:
                 j += 1
             if j - i <= max_length:
-                while j < len(x) and j - i < max_length and excess[j] > tail and excess[j] < excess[j - 1]:
+                while j < len(x) and j - i < max_length and excess[j] > tail[j] and excess[j] < excess[j - 1]:
                     j += 1
                 y[i:j] = excess[i:j]
             i = j
         else:
             i += 1
-    return y, float(floor)
+    return y, floor
 
 
-def fit_spikes(y: np.ndarray, noise_sd: float, cutoff_sds: float = 2.0) -> dict:
+def fit_spikes(y: np.ndarray, noise_sd, cutoff_sds: float = 2.0) -> dict:
     """Spike-jump frequency, size and decay from a spike series Y.
 
     Real spikes often ramp up over several days (a cold snap builds) before collapsing,
@@ -217,6 +223,8 @@ def fit_spikes(y: np.ndarray, noise_sd: float, cutoff_sds: float = 2.0) -> dict:
        spike wobble, so only K above `cutoff_sds` noise sds counts as a new jump.
        Sizes are cutoff + Exponential(mean excess): exponentials are memoryless, so the
        average excess over the cutoff estimates the mean.
+    noise_sd may be one number or one per day; the reported spike_floor is then the
+    average cutoff on spike-jump days.
     """
     on = y > 0
     prev = np.r_[0.0, y[:-1]]
@@ -227,14 +235,14 @@ def fit_spikes(y: np.ndarray, noise_sd: float, cutoff_sds: float = 2.0) -> dict:
     phi_s = float(prev[t] @ y[t] / (prev[t] @ prev[t]))
     phi_s = min(max(phi_s, 1e-3), 0.99)
     k = np.where(on, y - phi_s * prev, 0.0)
-    cutoff = cutoff_sds * noise_sd
+    cutoff = cutoff_sds * np.broadcast_to(noise_sd, y.shape)
     jumps = k > cutoff
     if not jumps.any():
         return {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
     return {
         "spike_prob": float(jumps.mean()),
-        "spike_floor": float(cutoff),
-        "spike_mean": float((k[jumps] - cutoff).mean()),
+        "spike_floor": float(cutoff[jumps].mean()),
+        "spike_mean": float((k[jumps] - cutoff[jumps]).mean()),
         "spike_kappa": float(-np.log(phi_s)),
     }
 

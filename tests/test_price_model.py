@@ -132,7 +132,7 @@ def test_split_spikes_takes_needles_and_leaves_level_shifts():
 
     assert (y[100:104] > 0).all() and np.isclose(y[100], 1.0, atol=0.06)
     assert (y[250:262] == 0).all()             # the shift is not a spike
-    assert 0 < floor < 0.2
+    assert floor.shape == x.shape and 0 < floor.min() and floor.max() < 0.2
 
 
 def test_spikes_add_large_upward_moves_and_positive_skew():
