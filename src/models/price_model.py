@@ -82,7 +82,8 @@ class PriceModelParams:
         winter_share = len(WINTER_MONTHS) / 12
         d["spikes_per_year"] = TRADING_DAYS_PER_YEAR * (
             winter_share * self.spike_prob + (1 - winter_share) * self.spike_prob_off)
-        d["spike_half_life_days"] = float(np.log(2) / self.spike_kappa)
+        has_spikes = self.spike_prob > 0 or self.spike_prob_off > 0
+        d["spike_half_life_days"] = float(np.log(2) / self.spike_kappa) if has_spikes else None
         return d
 
 

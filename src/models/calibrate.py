@@ -102,6 +102,11 @@ def plot(prices: pd.Series, params, out: Path, name: str = "model", seed: int = 
     plt.close(fig)
 
 
+def _rounded(params, digits: int) -> dict:
+    """Parameters for JSON output; values that don't apply (None) are kept as null."""
+    return {k: None if v is None else round(float(v), digits) for k, v in params.to_dict().items()}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Calibrate and validate the gas price model.")
     ap.add_argument("--prices", required=True, help="Processed Henry Hub parquet")
@@ -121,13 +126,12 @@ def main(argv=None):
     names = {"one": ["one_factor"], "two": ["two_factor"], "both": ["one_factor", "two_factor"]}[args.model]
     for name in names:
         params = fit(prices, spikes=(name == "two_factor"))
-        (out / f"params_{name}.json").write_text(json.dumps(
-            {k: round(float(v), 6) for k, v in params.to_dict().items()}, indent=2) + "\n")
+        (out / f"params_{name}.json").write_text(json.dumps(_rounded(params, 6), indent=2) + "\n")
         table = validate(prices, params, n_paths=args.paths)
         table.to_csv(out / f"validation_{name}.csv")
         plot(prices, params, out, name)
         print(f"\n=== {name} ===")
-        print(json.dumps({k: round(float(v), 4) for k, v in params.to_dict().items()}, indent=2))
+        print(json.dumps(_rounded(params, 4), indent=2))
         print(table.round(4).to_string())
 
 
