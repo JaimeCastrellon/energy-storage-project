@@ -213,6 +213,20 @@ def test_fit_recovers_winter_and_off_season_spike_rates():
     assert abs(est.to_dict()["spikes_per_year"] - WINTRY.to_dict()["spikes_per_year"]) < 1.5
 
 
+def test_fitted_seasonal_mean_is_not_lifted_by_winter_spikes():
+
+    jan, jul = pd.to_datetime(["2021-01-15", "2021-07-15"])
+
+    def winter_gap(p):
+        return seasonal_mean([jan], p)[0] - seasonal_mean([jul], p)[0]
+
+    # One history is too noisy (sd ~0.03), so average the error over several. Left in the
+    # seasonal fit, winter spikes widen the Jan-Jul gap by ~0.04 on average (~0.01 without).
+    errors = [winter_gap(fit(simulate(WINTRY, DATES, n_paths=1, seed=s)[0], spikes=True))
+              - winter_gap(WINTRY) for s in range(16)]
+    assert abs(np.mean(errors)) < 0.017
+
+
 def test_one_factor_fit_on_spiky_data_badly_understates_half_life():
 
     prices = simulate(SPIKY, DATES, n_paths=1, seed=1)[0]
