@@ -12,11 +12,13 @@ Model (one step = one trading day):
   reversion): this is the exact daily discretisation of an Ornstein-Uhlenbeck process.
 - J_t is a jump: with probability `jump_prob` per day, a N(jump_mean, jump_sd) shock that
   then decays at the same rate as any other deviation.
-- Y_t is the spike factor: zero most days; with probability `spike_prob` it jumps UP by
+- Y_t is the spike factor: zero most days; with probability `spike_prob` in winter
+  (Nov-Mar) and `spike_prob_off` the rest of the year, it jumps UP by
   K_t = spike_floor + Exponential(spike_mean), then decays fast (phi_s = exp(-spike_kappa),
   a half-life of days rather than weeks). This reproduces needle-like price spikes
-  (Uri 2021, Jan 2026) that one slow factor can't. With spike_prob = 0 the model is the
-  one-factor model above.
+  (Uri 2021, Jan 2026) that one slow factor can't. Spikes are cold-weather events (46 of 47
+  Henry Hub spike jumps since 2010 fell in Nov-Mar), hence the separate winter rate.
+  With both spike probabilities 0 the model is the one-factor model above.
 
 Calibration:
 1. Fit f(t) by least squares on log prices.
@@ -35,6 +37,7 @@ import pandas as pd
 
 TRADING_DAYS_PER_YEAR = 252
 SPIKE_THRESHOLD = 4.0  # robust sds above the local median that mark a spike day
+WINTER_MONTHS = (11, 12, 1, 2, 3)  # heating season: spike_prob applies, else spike_prob_off
 
 
 @dataclass
@@ -49,10 +52,15 @@ class PriceModelParams:
     jump_prob: float      # probability of a jump on a given day
     jump_mean: float      # mean jump size in log price
     jump_sd: float        # sd of jump size
-    spike_prob: float = 0.0     # probability a spike starts on a given day
+    spike_prob: float = 0.0     # probability a spike starts on a given winter day
     spike_floor: float = 0.0    # minimum spike size (log price): the detection threshold
     spike_mean: float = 0.0     # mean size above the floor (exponential)
     spike_kappa: float = 1.0    # spike decay speed per trading day
+    spike_prob_off: float = 0.0  # probability a spike starts on a given Apr-Oct day
+
+    def spike_prob_on(self, dates) -> np.ndarray:
+        """Spike probability on each date (winter or off-season rate)."""
+        return np.where(is_winter(dates), self.spike_prob, self.spike_prob_off)
 
     @property
     def phi_spike(self) -> float:
@@ -71,9 +79,15 @@ class PriceModelParams:
         d["half_life_days"] = self.half_life_days
         d["annual_vol"] = self.sigma * np.sqrt(TRADING_DAYS_PER_YEAR)
         d["jumps_per_year"] = self.jump_prob * TRADING_DAYS_PER_YEAR
-        d["spikes_per_year"] = self.spike_prob * TRADING_DAYS_PER_YEAR
+        winter_share = len(WINTER_MONTHS) / 12
+        d["spikes_per_year"] = TRADING_DAYS_PER_YEAR * (
+            winter_share * self.spike_prob + (1 - winter_share) * self.spike_prob_off)
         d["spike_half_life_days"] = float(np.log(2) / self.spike_kappa)
         return d
+
+
+def is_winter(dates) -> np.ndarray:
+    return pd.DatetimeIndex(dates).month.isin(WINTER_MONTHS)
 
 
 def _year_fraction(dates) -> np.ndarray:
@@ -206,7 +220,7 @@ def split_spikes(x: np.ndarray, window: int = 21, threshold: float = SPIKE_THRES
     return y, floor
 
 
-def fit_spikes(y: np.ndarray, noise_sd, cutoff_sds: float = 2.0) -> dict:
+def fit_spikes(y: np.ndarray, noise_sd, cutoff_sds: float = 2.0, winter=None) -> dict:
     """Spike-jump frequency, size and decay from a spike series Y.
 
     Real spikes often ramp up over several days (a cold snap builds) before collapsing,
@@ -218,13 +232,16 @@ def fit_spikes(y: np.ndarray, noise_sd, cutoff_sds: float = 2.0) -> dict:
        Sizes are cutoff + Exponential(mean excess): exponentials are memoryless, so the
        average excess over the cutoff estimates the mean.
     noise_sd may be one number or one per day; the reported spike_floor is then the
-    average cutoff on spike-jump days.
+    average cutoff on spike-jump days. `winter` (boolean per day) splits the frequency into
+    a winter and an off-season rate; without it both are the overall rate.
     """
+    none = {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0,
+            "spike_prob_off": 0.0}
     on = y > 0
     prev = np.r_[0.0, y[:-1]]
     falling = on & (prev > 0) & (y <= prev)
     if falling.sum() < 2:
-        return {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
+        return none
     t = np.flatnonzero(falling)
     phi_s = float(prev[t] @ y[t] / (prev[t] @ prev[t]))
     phi_s = min(max(phi_s, 1e-3), 0.99)
@@ -232,9 +249,12 @@ def fit_spikes(y: np.ndarray, noise_sd, cutoff_sds: float = 2.0) -> dict:
     cutoff = cutoff_sds * np.broadcast_to(noise_sd, y.shape)
     jumps = k > cutoff
     if not jumps.any():
-        return {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
+        return none
+    winter = np.ones(len(y), bool) if winter is None else np.asarray(winter)
+    off = ~winter if (~winter).any() else winter
     return {
-        "spike_prob": float(jumps.mean()),
+        "spike_prob": float(jumps[winter].mean()),
+        "spike_prob_off": float(jumps[off].mean()),
         "spike_floor": float(cutoff[jumps].mean()),
         "spike_mean": float((k[jumps] - cutoff[jumps]).mean()),
         "spike_kappa": float(-np.log(phi_s)),
@@ -253,10 +273,10 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) ->
     coef = fit_seasonal(log_p)
     x = log_p.to_numpy() - _seasonal_design(log_p.index) @ coef
 
-    spike = {"spike_prob": 0.0, "spike_floor": 0.0, "spike_mean": 0.0, "spike_kappa": 1.0}
+    spike = {}
     if spikes:
         y, floor = split_spikes(x)
-        spike = fit_spikes(y, noise_sd=floor / SPIKE_THRESHOLD)
+        spike = fit_spikes(y, noise_sd=floor / SPIKE_THRESHOLD, winter=is_winter(log_p.index))
         # Re-fit the seasonal mean without the spikes: they cluster in winter, so left in
         # they lift the January level, and simulation would then add them a second time.
         log_p = log_p - y
@@ -302,13 +322,14 @@ def simulate(params: PriceModelParams, dates, n_paths: int, x0: float = 0.0,
     y = np.zeros((n, n_paths))
     x[0] = x0
     phi, phi_s = params.phi, params.phi_spike
+    spike_prob = params.spike_prob_on(dates)
     for t in range(1, n):
         eps, jump_u, jump_z, spike_u, spike_e = (
             rng.standard_normal(n_paths), rng.random(n_paths), rng.standard_normal(n_paths),
             rng.random(n_paths), rng.standard_exponential(n_paths))
         jump = jump_u < params.jump_prob
         x[t] = phi * x[t - 1] + params.sigma * eps + jump * (params.jump_mean + params.jump_sd * jump_z)
-        spike = spike_u < params.spike_prob
+        spike = spike_u < spike_prob[t]
         y[t] = phi_s * y[t - 1] + spike * (params.spike_floor + params.spike_mean * spike_e)
     log_p = seasonal_mean(dates, params)[:, None] + x + y
     return pd.DataFrame(np.exp(log_p), index=dates)

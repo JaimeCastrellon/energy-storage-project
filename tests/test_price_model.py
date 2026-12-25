@@ -119,7 +119,8 @@ def test_fitted_level_is_not_lifted_by_upward_jumps():
 
 SPIKY = PriceModelParams(mu=np.log(3.0), a1=0.06, b1=0.02, a2=0.03, b2=-0.01, kappa=0.025,
                          sigma=0.03, jump_prob=0.005, jump_mean=0.0, jump_sd=0.10,
-                         spike_prob=0.012, spike_floor=0.15, spike_mean=0.35, spike_kappa=0.5)
+                         spike_prob=0.012, spike_floor=0.15, spike_mean=0.35, spike_kappa=0.5,
+                         spike_prob_off=0.012)
 
 
 def test_split_spikes_takes_needles_and_leaves_level_shifts():
@@ -161,7 +162,7 @@ def test_spikes_add_large_upward_moves_and_positive_skew():
 
 def test_same_seed_gives_same_shocks_so_models_differ_only_by_spikes():
 
-    no_spikes = PriceModelParams(**{**SPIKY.__dict__, "spike_prob": 0.0})
+    no_spikes = PriceModelParams(**{**SPIKY.__dict__, "spike_prob": 0.0, "spike_prob_off": 0.0})
     plain = np.log(simulate(no_spikes, DATES[:3000], n_paths=50, seed=9))
     spiky = np.log(simulate(SPIKY, DATES[:3000], n_paths=50, seed=9))
     extra = (spiky - plain).to_numpy()           # should be the spike factor Y alone
