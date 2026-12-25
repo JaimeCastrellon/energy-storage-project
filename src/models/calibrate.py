@@ -25,7 +25,7 @@ def path_stats(prices: pd.Series, params) -> dict:
     r = log_p.diff().dropna()
     x = log_p.to_numpy() - seasonal_mean(prices.index, params)
     phi, _ = fit_ar1(x - x.mean())
-    monthly = pd.Series(x, index=prices.index).groupby(prices.index.month).mean()
+    monthly = log_p.groupby(prices.index.month).mean()
     return {
         "daily_vol": r.std(),
         "kurtosis": r.kurt(),
@@ -35,9 +35,7 @@ def path_stats(prices: pd.Series, params) -> dict:
         "price_median": prices.median(),
         "price_p95": prices.quantile(0.95),
         "price_max": prices.max(),
-        "jan_minus_apr_log": (monthly.get(1, np.nan) - monthly.get(4, np.nan))
-        + (seasonal_mean([pd.Timestamp("2021-01-15")], params)[0]
-           - seasonal_mean([pd.Timestamp("2021-04-15")], params)[0]),
+        "jan_minus_apr_log": monthly.get(1, np.nan) - monthly.get(4, np.nan),
     }
 
 
