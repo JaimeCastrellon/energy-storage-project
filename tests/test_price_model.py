@@ -7,6 +7,7 @@ from src.models.price_model import (
     fit,
     fit_ar1,
     fit_jump_mixture,
+    is_winter,
     seasonal_mean,
     simulate,
     split_jumps,
@@ -186,6 +187,30 @@ def test_fit_with_spikes_recovers_spike_and_slow_factor():
     true_size = SPIKY.spike_floor + SPIKY.spike_mean
     assert abs((est.spike_floor + est.spike_mean) - true_size) / true_size < 0.25
     assert abs(est.mu - SPIKY.mu) < 0.04
+
+
+WINTRY = PriceModelParams(**{**SPIKY.__dict__, "spike_prob": 0.025, "spike_prob_off": 0.002})
+
+
+def test_simulated_spikes_follow_the_winter_and_off_season_rates():
+
+    calm = PriceModelParams(**{**WINTRY.__dict__, "spike_prob": 0.0, "spike_prob_off": 0.0})
+    extra = (np.log(simulate(WINTRY, DATES, n_paths=20, seed=3))
+             - np.log(simulate(calm, DATES, n_paths=20, seed=3))).to_numpy()
+    new = (extra[1:] - WINTRY.phi_spike * extra[:-1]) > 1e-9
+    winter = is_winter(DATES[1:])
+
+    assert abs(new[winter].mean() - 0.025) < 0.002
+    assert abs(new[~winter].mean() - 0.002) < 0.0005
+
+
+def test_fit_recovers_winter_and_off_season_spike_rates():
+
+    est = fit(simulate(WINTRY, DATES, n_paths=1, seed=1)[0], spikes=True)
+
+    assert abs(est.spike_prob - 0.025) / 0.025 < 0.30
+    assert est.spike_prob_off < 0.25 * est.spike_prob
+    assert abs(est.to_dict()["spikes_per_year"] - WINTRY.to_dict()["spikes_per_year"]) < 1.5
 
 
 def test_one_factor_fit_on_spiky_data_badly_understates_half_life():
