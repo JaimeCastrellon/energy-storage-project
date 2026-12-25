@@ -135,6 +135,20 @@ def test_split_spikes_takes_needles_and_leaves_level_shifts():
     assert floor.shape == x.shape and 0 < floor.min() and floor.max() < 0.2
 
 
+def test_split_spikes_adapts_its_threshold_to_quiet_and_noisy_years():
+
+    rng = np.random.default_rng(6)
+    x = np.r_[rng.normal(0, 0.02, 1500), rng.normal(0, 0.06, 1500)]   # noise triples
+    x[700:703] += [0.18, 0.09, 0.045]        # small needle in the quiet years (9 sds)
+    x[2200:2203] += [0.60, 0.30, 0.15]       # big needle in the noisy years (10 sds)
+    y, floor = split_spikes(x)
+
+    assert y[700] > 0 and y[2200] > 0          # both needles found
+    assert floor[2200] > 2 * floor[700]       # the threshold rose with the noise
+    false = (y > 0) & ~np.isin(np.arange(len(x)), np.r_[700:703, 2200:2203])
+    assert false.sum() <= 5                   # noisy years aren't read as spikes
+
+
 def test_spikes_add_large_upward_moves_and_positive_skew():
 
     no_spikes = np.log(simulate(TRUE, DATES[:5000], n_paths=1, seed=2)[0]).diff().dropna()
