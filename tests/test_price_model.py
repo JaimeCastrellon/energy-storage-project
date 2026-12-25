@@ -236,3 +236,9 @@ def test_one_factor_fit_on_spiky_data_badly_understates_half_life():
     # Without a spike factor, the whole price must revert as fast as the needles do.
     assert one.half_life_days < 0.5 * SPIKY.half_life_days
     assert abs(two.half_life_days - SPIKY.half_life_days) / SPIKY.half_life_days < 0.15
+
+
+def test_spike_half_life_is_reported_only_when_the_model_has_spikes():
+
+    assert TRUE.to_dict()["spike_half_life_days"] is None
+    assert np.isclose(SPIKY.to_dict()["spike_half_life_days"], np.log(2) / 0.5)
