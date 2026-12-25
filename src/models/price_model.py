@@ -23,9 +23,9 @@ Calibration:
 2. Regress X_t+1 on X_t to get phi (so kappa and the half-life).
 3. Split the regression residuals into ordinary shocks and jumps with an EM mixture;
    sigma comes from the ordinary shocks, the jump parameters from the rest.
-With spikes: before step 2, short-lived excursions far above the local (rolling-median)
-level are separated into Y; the spike frequency, size and decay are fitted from them,
-and steps 2-3 run on what remains (X).
+With spikes: after step 1, short-lived excursions far above the local (rolling-median)
+level are separated into Y and their frequency, size and decay are fitted; step 1 is
+then repeated without them, and steps 2-3 run on what remains (X).
 """
 
 from dataclasses import asdict, dataclass
@@ -74,12 +74,6 @@ class PriceModelParams:
         d["spikes_per_year"] = self.spike_prob * TRADING_DAYS_PER_YEAR
         d["spike_half_life_days"] = float(np.log(2) / self.spike_kappa)
         return d
-
-    @property
-    def spike_level_mean(self) -> float:
-        """Long-run average of Y (spikes are only upward, so it is above zero)."""
-        size = self.spike_floor + self.spike_mean
-        return self.spike_prob * size / (1 - self.phi_spike)
 
 
 def _year_fraction(dates) -> np.ndarray:
@@ -263,8 +257,11 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) ->
     if spikes:
         y, floor = split_spikes(x)
         spike = fit_spikes(y, noise_sd=floor / SPIKE_THRESHOLD)
-        x = x - y
-        x = x - x.mean()  # remaining slow factor, centred
+        # Re-fit the seasonal mean without the spikes: they cluster in winter, so left in
+        # they lift the January level, and simulation would then add them a second time.
+        log_p = log_p - y
+        coef = fit_seasonal(log_p)
+        x = log_p.to_numpy() - _seasonal_design(log_p.index) @ coef
 
     phi, resid = fit_ar1(x)
     if not 0 < phi < 1:
@@ -280,9 +277,10 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) ->
         jump_sd=mix["s"],
         **spike,
     )
-    # Upward jumps and spikes lift the long-run average log price; the seasonal fit
-    # absorbed that lift into mu. Remove it so simulation (which adds them) isn't biased up.
-    params.mu -= mix["p"] * mix["m"] / (1 - phi) + params.spike_level_mean
+    # Upward jumps lift the long-run average log price; the seasonal fit absorbed that lift
+    # into mu. Remove it so simulation (which adds them) isn't biased up. Spikes need no
+    # such correction: the seasonal mean was fitted with them already taken out.
+    params.mu -= mix["p"] * mix["m"] / (1 - phi)
     return params
 
 
