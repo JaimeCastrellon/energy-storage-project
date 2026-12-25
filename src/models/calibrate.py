@@ -2,11 +2,16 @@
 
     python -m src.models.calibrate \
         --prices data/processed/henry_hub_daily_1997-01-01_to_2026-12-11.parquet \
-        --start 2010-01-01 --out results/price_model
+        --start 2010-01-01 --test-start 2020-01-01 --out results/price_model
 
 Fits the one-factor and two-factor (with spikes) models and writes, for each,
-params_<model>.json, validation_<model>.csv and price_model_<model>.png. The check: simulate many histories of the
-same length and see whether the real one looks like a typical simulated one.
+params_<model>.json, validation_<model>.csv and price_model_<model>.png. The check: simulate
+many histories of the same length and see whether the real one looks like a typical
+simulated one.
+
+That check is in-sample (the model has seen the history it is judged on), which flatters
+it. With --test-start the model is also fitted only on the years before that date and
+judged on the years from it, written to validation_<model>_out_of_sample.csv.
 """
 
 import argparse
@@ -116,6 +121,8 @@ def main(argv=None):
     ap.add_argument("--paths", type=int, default=1000)
     ap.add_argument("--model", choices=["one", "two", "both"], default="both",
                     help="one = slow factor only, two = slow + spike factor")
+    ap.add_argument("--test-start", default=None,
+                    help="also fit before this date and validate from it (out of sample)")
     args = ap.parse_args(argv)
 
     prices = pd.read_parquet(args.prices).iloc[:, 0].loc[args.start:args.end]
@@ -133,6 +140,15 @@ def main(argv=None):
         print(f"\n=== {name} ===")
         print(json.dumps(_rounded(params, 4), indent=2))
         print(table.round(4).to_string())
+
+        if args.test_start:
+            train = prices.loc[prices.index < pd.Timestamp(args.test_start)]
+            test = prices.loc[args.test_start:]
+            oos = validate(test, fit(train, spikes=(name == "two_factor")), n_paths=args.paths)
+            oos.to_csv(out / f"validation_{name}_out_of_sample.csv")
+            print(f"\n--- {name}, fitted {train.index[0]:%Y-%m-%d} to {train.index[-1]:%Y-%m-%d}, "
+                  f"judged on {test.index[0]:%Y-%m-%d} to {test.index[-1]:%Y-%m-%d} ---")
+            print(oos.round(4).to_string())
 
 
 if __name__ == "__main__":
