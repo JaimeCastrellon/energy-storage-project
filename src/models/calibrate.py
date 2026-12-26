@@ -21,7 +21,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.models.price_model import fit, fit_ar1, seasonal_mean, simulate
+from src.models.price_model import TRADING_DAYS_PER_YEAR, fit, fit_ar1, seasonal_mean, simulate
+
+# Least history on each side of --test-start. Fitting needs more: on simulated histories with a
+# 64-day half-life, the median estimate is 27 days from 2 years of data and 48 from 5. A short
+# judging period only makes the check less sensitive.
+MIN_FIT_YEARS, MIN_JUDGE_YEARS = 5, 2
 
 
 def path_stats(prices: pd.Series, params) -> dict:
@@ -126,6 +131,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     prices = pd.read_parquet(args.prices).iloc[:, 0].loc[args.start:args.end]
+    if args.test_start:
+        before = int((prices.index < pd.Timestamp(args.test_start)).sum())
+        after = len(prices) - before
+        need_fit, need_judge = (y * TRADING_DAYS_PER_YEAR for y in (MIN_FIT_YEARS, MIN_JUDGE_YEARS))
+        if before < need_fit or after < need_judge:
+            ap.error(f"--test-start {args.test_start} leaves {before} trading days to fit on and "
+                     f"{after} to judge on; needs at least {need_fit} (about {MIN_FIT_YEARS} years) "
+                     f"and {need_judge} (about {MIN_JUDGE_YEARS} years)")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     print(f"Calibrated on {prices.index[0]:%Y-%m-%d} to {prices.index[-1]:%Y-%m-%d} ({len(prices)} days)")
