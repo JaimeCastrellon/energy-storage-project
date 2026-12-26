@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.models.calibrate import main, path_stats, validate
 from src.models.price_model import PriceModelParams, fit, simulate
@@ -57,3 +58,19 @@ def test_main_writes_in_sample_and_out_of_sample_results(tmp_path):
             "validation_one_factor_out_of_sample.csv"} <= {f.name for f in out.iterdir()}
     oos = pd.read_csv(out / "validation_one_factor_out_of_sample.csv", index_col=0)
     assert oos["real_percentile"].between(0, 1).all()
+
+
+@pytest.mark.parametrize("test_start", ["1999-01-01", "2000-02-01", "2003-01-01", "2005-06-01", "2030-01-01"])
+def test_main_rejects_a_test_date_without_enough_data_on_both_sides(tmp_path, capsys, test_start):
+
+    idx = pd.bdate_range("2000-01-03", periods=252 * 6)     # ends in October 2005
+    prices = simulate(TRUE, idx, n_paths=1, seed=4)[0].rename("henry_hub_usd_mmbtu")
+    prices.to_frame().to_parquet(tmp_path / "prices.parquet")
+
+    with pytest.raises(SystemExit):
+        main(["--prices", str(tmp_path / "prices.parquet"), "--start", "2000-01-01",
+              "--test-start", test_start, "--out", str(tmp_path / "out"), "--paths", "20",
+              "--model", "one"])
+
+    assert "--test-start" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()      # stopped before fitting or writing anything
