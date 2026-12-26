@@ -18,6 +18,19 @@ def test_path_stats_basic_values():
     assert 0 <= stats["share_moves_over_10pct"] <= 1
 
 
+def test_january_april_gap_comes_from_prices_not_the_fitted_curve():
+
+    idx = pd.bdate_range("2015-01-01", "2018-12-31")
+    level = np.where(idx.month == 1, 4.0, np.where(idx.month == 4, 2.5, 3.0))
+    prices = pd.Series(level, index=idx) * np.where(np.arange(len(idx)) % 2, 1.01, 0.99)
+    other_curve = PriceModelParams(**{**TRUE.__dict__, "a1": 0.3, "b2": 0.2})
+
+    gap = path_stats(prices, TRUE)["jan_minus_apr_log"]
+
+    assert abs(gap - np.log(4.0 / 2.5)) < 0.002
+    assert np.isclose(path_stats(prices, other_curve)["jan_minus_apr_log"], gap, rtol=0, atol=1e-12)
+
+
 def test_data_generated_by_the_model_looks_typical_in_validation():
 
     idx = pd.bdate_range("2000-01-03", periods=252 * 15)
