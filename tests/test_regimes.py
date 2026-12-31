@@ -89,3 +89,13 @@ def test_fit_regimes_recovers_fat_tails_and_finds_none_in_normal_shocks():
     assert 4 < fat["df"] < 6.5 and thin["df"] > 25
     assert np.allclose(fat["sigmas"], SIG2, rtol=0.08)      # sds, not the t's scale
     assert np.allclose(1 / (1 - np.diag(fat["P"])), [50, 20], rtol=0.30)
+
+
+def test_fat_tails_replace_a_spurious_extra_regime():
+
+    _, states = markov_shocks(P2, SIG2, 4000, seed=0)
+    resid = np.random.default_rng(1).standard_t(4, 4000) * np.sqrt(2 / 4) * SIG2[states]
+    normal2, normal3 = (fit_regimes(resid, k=k, n_starts=1)["bic"] for k in (2, 3))
+
+    assert normal3 < normal2                # normal shocks: a third regime that isn't there
+    assert fit_regimes(resid, k=2, n_starts=1, fat_tails=True)["bic"] < normal3
