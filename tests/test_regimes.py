@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from src.models.regimes import fit_regimes, forward_backward, stationary_distribution
+from src.models.regimes import MIN_SIGMA_SHARE, fit_regimes, forward_backward, stationary_distribution
 
 P2 = np.array([[0.98, 0.02], [0.05, 0.95]])     # calm lasts ~50 days, turbulent ~20
 SIG2 = np.array([0.02, 0.07])
@@ -106,3 +106,14 @@ def test_fit_regimes_rejects_missing_or_constant_shocks(bad):
 
     with pytest.raises(ValueError, match="shocks"):
         fit_regimes(bad, k=2)
+
+
+@pytest.mark.parametrize("fat_tails", [False, True])
+def test_repeated_stale_shocks_do_not_collapse_a_regime(fat_tails):
+
+    resid = np.random.default_rng(0).normal(0, 0.03, 500)
+    resid[np.arange(500) % 5 < 3] = 0.0             # 60% of days unchanged
+    est = fit_regimes(resid, k=3, n_starts=1, fat_tails=fat_tails)
+
+    assert est["sigmas"].min() >= MIN_SIGMA_SHARE * resid.std() - 1e-12
+    assert np.isfinite(est["loglik"]) and np.isfinite(est["probs"]).all()
