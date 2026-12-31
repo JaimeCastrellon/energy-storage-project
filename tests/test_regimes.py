@@ -4,10 +4,20 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from src.models.regimes import forward_backward, stationary_distribution
+from src.models.regimes import fit_regimes, forward_backward, stationary_distribution
 
 P2 = np.array([[0.98, 0.02], [0.05, 0.95]])     # calm lasts ~50 days, turbulent ~20
 SIG2 = np.array([0.02, 0.07])
+
+
+def markov_shocks(P, sigmas, n, seed):
+    rng = np.random.default_rng(seed)
+    states = np.empty(n, dtype=int)
+    s = 0
+    for t in range(n):
+        s = rng.choice(len(P), p=P[s])
+        states[t] = s
+    return rng.normal(0, np.asarray(sigmas)[states]), states
 
 
 def test_stationary_distribution_is_unchanged_by_one_step():
@@ -43,3 +53,15 @@ def test_forward_backward_matches_brute_force_over_all_state_paths(df):
     assert np.isclose(loglik, np.log(total))
     assert np.allclose(probs, true_probs / total)     # each day's state, given all the days
     assert np.allclose(moves, true_moves / total)     # expected number of i -> j moves
+
+
+def test_fit_regimes_recovers_volatilities_durations_and_states():
+
+    resid, states = markov_shocks(P2, SIG2, 8000, seed=0)
+    est = fit_regimes(resid, k=2)
+
+    assert np.allclose(est["sigmas"], SIG2, rtol=0.05)
+    durations = 1 / (1 - np.diag(est["P"]))
+    assert np.allclose(durations, [50, 20], rtol=0.30)
+    assert (est["probs"].argmax(axis=1) == states).mean() > 0.9
+    assert np.allclose(est["probs"].sum(axis=1), 1)
