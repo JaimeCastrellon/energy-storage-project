@@ -65,3 +65,14 @@ def test_fit_regimes_recovers_volatilities_durations_and_states():
     assert np.allclose(durations, [50, 20], rtol=0.30)
     assert (est["probs"].argmax(axis=1) == states).mean() > 0.9
     assert np.allclose(est["probs"].sum(axis=1), 1)
+
+
+# Fitting something the data doesn't have creeps along without settling, so stop it early.
+@pytest.mark.filterwarnings("ignore:Regime fit did not converge")
+def test_more_regimes_than_the_data_has_does_not_improve_bic():
+
+    resid, _ = markov_shocks(P2, SIG2, 3000, seed=1)
+    bic = {k: fit_regimes(resid, k=k, max_iter=100, n_starts=1)["bic"] for k in (1, 2, 3)}
+
+    assert bic[2] < bic[1] - 100       # the real second regime is clearly worth it
+    assert bic[3] > bic[2] + 10        # an extra, non-existent one is penalised
