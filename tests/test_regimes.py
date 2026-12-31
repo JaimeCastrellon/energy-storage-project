@@ -76,3 +76,16 @@ def test_more_regimes_than_the_data_has_does_not_improve_bic():
 
     assert bic[2] < bic[1] - 100       # the real second regime is clearly worth it
     assert bic[3] > bic[2] + 10        # an extra, non-existent one is penalised
+
+
+@pytest.mark.filterwarnings("ignore:Regime fit did not converge")
+def test_fit_regimes_recovers_fat_tails_and_finds_none_in_normal_shocks():
+
+    normal, states = markov_shocks(P2, SIG2, 5000, seed=0)
+    t5 = np.random.default_rng(1).standard_t(5, 5000) * np.sqrt(3 / 5)      # sd 1
+    fat = fit_regimes(t5 * SIG2[states], k=2, n_starts=1, fat_tails=True)
+    thin = fit_regimes(normal, k=2, max_iter=300, n_starts=1, fat_tails=True)
+
+    assert 4 < fat["df"] < 6.5 and thin["df"] > 25
+    assert np.allclose(fat["sigmas"], SIG2, rtol=0.08)      # sds, not the t's scale
+    assert np.allclose(1 / (1 - np.diag(fat["P"])), [50, 20], rtol=0.30)
