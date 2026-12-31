@@ -99,3 +99,10 @@ def test_fat_tails_replace_a_spurious_extra_regime():
 
     assert normal3 < normal2                # normal shocks: a third regime that isn't there
     assert fit_regimes(resid, k=2, n_starts=1, fat_tails=True)["bic"] < normal3
+
+
+@pytest.mark.parametrize("bad", [[], [0.01, np.nan, 0.02], [0.01, np.inf, 0.02], [0.03] * 50])
+def test_fit_regimes_rejects_missing_or_constant_shocks(bad):
+
+    with pytest.raises(ValueError, match="shocks"):
+        fit_regimes(bad, k=2)
