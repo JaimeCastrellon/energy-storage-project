@@ -1,4 +1,5 @@
 import itertools
+import warnings
 
 import numpy as np
 import pytest
@@ -117,3 +118,14 @@ def test_repeated_stale_shocks_do_not_collapse_a_regime(fat_tails):
 
     assert est["sigmas"].min() >= MIN_SIGMA_SHARE * resid.std() - 1e-12
     assert np.isfinite(est["loglik"]) and np.isfinite(est["probs"]).all()
+
+
+def test_fit_regimes_warns_only_when_it_runs_out_of_iterations():
+
+    resid, _ = markov_shocks(P2, SIG2, 1000, seed=0)
+
+    with pytest.warns(RuntimeWarning, match="did not converge"):
+        fit_regimes(resid, k=2, n_starts=1, max_iter=3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fit_regimes(resid, k=2, n_starts=1)
