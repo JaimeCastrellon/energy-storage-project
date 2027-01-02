@@ -10,6 +10,7 @@ from src.models.price_model import (
     MAX_SHOCK_SDS,
     PriceModelParams,
     _fat_tailed,
+    fit,
     seasonal_mean,
     simulate,
 )
@@ -172,6 +173,19 @@ def test_first_shock_follows_one_transition_from_the_starting_regime():
         # regime0 is today's regime; tomorrow's shock comes from tomorrow's regime.
         expected = np.sqrt(P[k] @ variances)
         assert abs(daily_shocks(paths, REGIMES)[0].std() - expected) / expected < 0.015
+
+
+def test_fit_with_regimes_recovers_the_regime_model():
+
+    prices = simulate(REGIMES, DATES, n_paths=1, seed=3)[0]
+    est = fit(prices, regimes=3)
+
+    assert np.allclose(est.regime_sigmas, REGIMES.regime_sigmas, rtol=0.15)
+    assert abs(est.half_life_days - REGIMES.half_life_days) / REGIMES.half_life_days < 0.25
+    assert est.jump_prob == 0
+    long_run_sd = np.sqrt(est.regime_shares @ np.array(est.regime_sigmas) ** 2)
+    assert np.isclose(est.sigma, long_run_sd)
+    assert np.allclose(est.regime_shares, REGIMES.regime_shares, atol=0.08)
 
 
 def test_regime_summary_reports_durations_shares_and_annual_volatility():
