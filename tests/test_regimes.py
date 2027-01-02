@@ -218,3 +218,9 @@ def test_simulated_shock_is_capped_however_extreme_the_draw():
 
     assert np.allclose(capped[[0, 4]], [-MAX_SHOCK_SDS, MAX_SHOCK_SDS])
     assert np.isclose(capped[1], -capped[3]) and capped[2] == 0
+
+
+def test_fat_tails_without_regimes_is_an_error():
+
+    with pytest.raises(ValueError, match="regimes"):
+        fit(simulate(REGIMES, DATES[:600], n_paths=1, seed=3)[0], fat_tails=True)
