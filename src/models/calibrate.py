@@ -113,8 +113,14 @@ def plot(prices: pd.Series, params, out: Path, name: str = "model", seed: int = 
 
 
 def _rounded(params, digits: int) -> dict:
-    """Parameters for JSON output; values that don't apply (None) are kept as null."""
-    return {k: None if v is None else round(float(v), digits) for k, v in params.to_dict().items()}
+    """Parameters for JSON output: numbers rounded (also inside lists), None kept as null."""
+    def rnd(v):
+        if v is None:
+            return None
+        if isinstance(v, (list, tuple)):
+            return [rnd(e) for e in v]
+        return round(float(v), digits)
+    return {k: rnd(v) for k, v in params.to_dict().items()}
 
 
 def main(argv=None):

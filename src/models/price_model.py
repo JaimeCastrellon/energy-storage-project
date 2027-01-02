@@ -5,6 +5,7 @@ Model (one step = one trading day):
     log S_t = f(t) + X_t + Y_t
     f(t)    = mu + a1 cos(2 pi u) + b1 sin(2 pi u) + a2 cos(4 pi u) + b2 sin(4 pi u)
     X_t+1   = phi X_t + sigma eps_t + J_t        (eps ~ N(0, 1))
+    sigma   = sigma_k in volatility regime k        (regimes, optional)
     Y_t+1   = phi_s Y_t + K_t                    (spike factor, optional)
 
 - f(t) is the seasonal mean of the log price; u is the fraction of the calendar year.
@@ -19,6 +20,12 @@ Model (one step = one trading day):
   (Uri 2021, Jan 2026) that one slow factor can't. Spikes are cold-weather events (46 of 47
   Henry Hub spike jumps since 2010 fell in Nov-Mar), hence the separate winter rate.
   With both spike probabilities 0 the model is the one-factor model above.
+- Volatility regimes (optional): the shock size sigma depends on a hidden Markov state
+  (e.g. calm / normal / crisis) that switches with probabilities `regime_transition`.
+  Gas volatility clusters: since 2010 the market has spent stretches of months at ~2% daily
+  vol and others at ~4%, with bursts of days above 10%. One constant sigma averages these,
+  and a jump component then mistakes the turbulent days for "jumps". With regimes, jumps
+  are switched off and the crisis state carries the large moves.
 
 Calibration:
 1. Fit f(t) by least squares on log prices.
@@ -34,6 +41,8 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
+
+from src.models.regimes import stationary_distribution
 
 TRADING_DAYS_PER_YEAR = 252
 SPIKE_THRESHOLD = 4.0  # robust sds above the local median that mark a spike day
@@ -57,6 +66,18 @@ class PriceModelParams:
     spike_mean: float = 0.0     # mean size above the floor (exponential)
     spike_kappa: float = 1.0    # spike decay speed per trading day
     spike_prob_off: float = 0.0  # probability a spike starts on a given Apr-Oct day
+    regime_sigmas: tuple = ()    # daily shock sd in each volatility regime, calm to crisis
+    regime_transition: tuple = ()  # rows: today's regime, columns: tomorrow's (probabilities)
+    regime_df: float | None = None  # Student-t degrees of freedom of the shocks (None = normal)
+
+    @property
+    def n_regimes(self) -> int:
+        return len(self.regime_sigmas)
+
+    @property
+    def regime_shares(self) -> np.ndarray:
+        """Long-run share of days spent in each regime."""
+        return stationary_distribution(np.array(self.regime_transition))
 
     def spike_prob_on(self, dates) -> np.ndarray:
         """Spike probability on each date (winter or off-season rate)."""
@@ -78,6 +99,13 @@ class PriceModelParams:
         d = asdict(self)
         d["half_life_days"] = self.half_life_days
         d["annual_vol"] = self.sigma * np.sqrt(TRADING_DAYS_PER_YEAR)
+        d["regime_sigmas"] = list(self.regime_sigmas)
+        d["regime_transition"] = [list(row) for row in self.regime_transition]
+        if self.n_regimes:
+            P = np.array(self.regime_transition)
+            d["regime_annual_vols"] = list(np.array(self.regime_sigmas) * np.sqrt(TRADING_DAYS_PER_YEAR))
+            d["regime_durations_days"] = list(1 / (1 - np.diag(P)))
+            d["regime_shares"] = list(self.regime_shares)
         d["jumps_per_year"] = self.jump_prob * TRADING_DAYS_PER_YEAR
         winter_share = len(WINTER_MONTHS) / 12
         d["spikes_per_year"] = TRADING_DAYS_PER_YEAR * (
