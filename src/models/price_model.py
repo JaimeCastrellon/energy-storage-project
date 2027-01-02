@@ -45,7 +45,7 @@ import numpy as np
 import pandas as pd
 from scipy.special import ndtr, stdtrit
 
-from src.models.regimes import fit_regimes, stationary_distribution
+from src.models.regimes import fit_regimes, forward_backward, stationary_distribution
 
 TRADING_DAYS_PER_YEAR = 252
 MAX_SHOCK_SDS = 10.0  # cap on simulated fat-tailed shocks, in sds of the day's regime
@@ -73,6 +73,10 @@ class PriceModelParams:
     regime_sigmas: tuple = ()    # daily shock sd in each volatility regime, calm to crisis
     regime_transition: tuple = ()  # rows: today's regime, columns: tomorrow's (probabilities)
     regime_df: float | None = None  # Student-t degrees of freedom of the shocks (None = normal)
+
+    @property
+    def has_spikes(self) -> bool:
+        return self.spike_prob > 0 or self.spike_prob_off > 0
 
     @property
     def n_regimes(self) -> int:
@@ -114,8 +118,7 @@ class PriceModelParams:
         winter_share = len(WINTER_MONTHS) / 12
         d["spikes_per_year"] = TRADING_DAYS_PER_YEAR * (
             winter_share * self.spike_prob + (1 - winter_share) * self.spike_prob_off)
-        has_spikes = self.spike_prob > 0 or self.spike_prob_off > 0
-        d["spike_half_life_days"] = float(np.log(2) / self.spike_kappa) if has_spikes else None
+        d["spike_half_life_days"] = float(np.log(2) / self.spike_kappa) if self.has_spikes else None
         return d
 
 
@@ -354,6 +357,37 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False,
     return params
 
 
+def factor_paths(prices: pd.Series, params: PriceModelParams) -> pd.DataFrame:
+    """Each factor's path through a price history: main (X) and spike (Y).
+
+    The deviation from the seasonal mean is split up again with the model's own parameters,
+    using the spike detector.
+    """
+    prices = prices.dropna().sort_index()
+    x = np.log(prices).to_numpy() - seasonal_mean(prices.index, params)
+    y = split_spikes(x)[0] if params.has_spikes else np.zeros_like(x)
+    return pd.DataFrame({"main": x - y, "spike": y}, index=prices.index)
+
+
+def regime_probabilities(prices: pd.Series, params: PriceModelParams) -> pd.DataFrame:
+    """Probability of each volatility regime on each day of a price history.
+
+    Rebuilds the main factor's daily shocks from the prices (see factor_paths) and runs the
+    regime filter. The last row is the regime mix "today", the right starting point for
+    simulating forward. Rows are the days with a price, in date order.
+    """
+    if not params.n_regimes:
+        raise ValueError("Model has no volatility regimes")
+    paths = factor_paths(prices, params)            # drops missing prices and sorts by date
+    x = paths["main"].to_numpy()
+    resid = x[1:] - params.phi * x[:-1]
+    P = np.array(params.regime_transition)
+    probs, _, _ = forward_backward(resid, params.regime_sigmas, P, params.regime_shares,
+                                   df=params.regime_df)
+    # Day 0 has no shock of its own; give it day 1's probabilities.
+    return pd.DataFrame(np.vstack([probs[:1], probs]), index=paths.index)
+
+
 def _fat_tailed(eps: np.ndarray, df: float) -> np.ndarray:
     """Turn standard normal draws into Student-t draws with sd 1, matching percentiles.
 
@@ -370,8 +404,8 @@ def simulate(params: PriceModelParams, dates, n_paths: int, x0: float = 0.0,
     """Simulate price paths on the given trading dates. Rows = dates, columns = paths.
 
     x0 is the starting deviation from the seasonal mean (log terms) on the first date;
-    the spike factor starts at zero. regime0 gives the regime probabilities on the first date;
-    by default the long-run shares.
+    the spike factor starts at zero. regime0 gives the regime probabilities on the first date
+    (e.g. the last row of regime_probabilities); by default the long-run shares.
 
     Every random draw is made each day whether it is used or not, so the same seed gives
     the same shocks under any parameters (common random numbers): comparing two models
