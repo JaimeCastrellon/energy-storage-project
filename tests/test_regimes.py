@@ -11,6 +11,7 @@ from src.models.price_model import (
     PriceModelParams,
     _fat_tailed,
     fit,
+    regime_probabilities,
     seasonal_mean,
     simulate,
 )
@@ -188,6 +189,22 @@ def test_fit_with_regimes_recovers_the_regime_model():
     assert np.allclose(est.regime_shares, REGIMES.regime_shares, atol=0.08)
 
 
+def test_regime_probabilities_find_the_turbulent_stretch():
+
+    idx = pd.bdate_range("2015-01-01", periods=1500)
+    rng = np.random.default_rng(8)
+    sd = np.where((np.arange(1500) >= 600) & (np.arange(1500) < 700), 0.11, 0.02)
+    x = np.zeros(1500)
+    for t in range(1, 1500):
+        x[t] = REGIMES.phi * x[t - 1] + rng.normal(0, sd[t])
+    prices = pd.Series(np.exp(seasonal_mean(idx, REGIMES) + x), index=idx)
+    probs = regime_probabilities(prices, REGIMES)
+
+    assert probs.iloc[620:690, 2].mean() > 0.8      # crisis inside the volatile stretch
+    assert probs.iloc[100:500, 2].mean() < 0.05     # and not in the calm years
+    assert np.allclose(probs.sum(axis=1), 1)
+
+
 def test_regime_summary_reports_durations_shares_and_annual_volatility():
 
     two = PriceModelParams(**BASE, sigma=0.04, regime_sigmas=tuple(SIG2), regime_transition=tuple(map(tuple, P2)))
@@ -196,6 +213,24 @@ def test_regime_summary_reports_durations_shares_and_annual_volatility():
     assert np.allclose(d["regime_durations_days"], [50, 20])
     assert np.allclose(d["regime_shares"], [5 / 7, 2 / 7])
     assert np.allclose(d["regime_annual_vols"], SIG2 * np.sqrt(252))
+
+
+def shocked_prices(shock_day, n=300):
+    """Quiet prices with one 40% move, on a known day, that then reverts at the model's speed."""
+    idx = pd.bdate_range("2015-01-01", periods=n)
+    shocks = np.random.default_rng(4).normal(0, 0.01, n)
+    shocks[shock_day] = 0.40
+    x = np.zeros(n)
+    for t in range(1, n):
+        x[t] = REGIMES.phi * x[t - 1] + shocks[t]
+    return pd.Series(np.exp(seasonal_mean(idx, REGIMES) + x), index=idx)
+
+
+def test_regime_probabilities_put_a_shock_on_the_day_it_happened():
+
+    probs = regime_probabilities(shocked_prices(150), REGIMES)
+
+    assert probs[2].idxmax() == probs.index[150] and probs.iloc[150, 2] > 0.99
 
 
 FAT = PriceModelParams(**{**REGIMES.__dict__, "regime_df": 5.0})
