@@ -25,7 +25,8 @@ Model (one step = one trading day):
   Gas volatility clusters: since 2010 the market has spent stretches of months at ~2% daily
   vol and others at ~4%, with bursts of days above 10%. One constant sigma averages these,
   and a jump component then mistakes the turbulent days for "jumps". With regimes, jumps
-  are switched off and the crisis state carries the large moves.
+  are switched off and the crisis state carries the large moves. With `fat_tails` the shocks
+  within a regime are Student-t (`regime_df` degrees of freedom) instead of normal.
 
 Calibration:
 1. Fit f(t) by least squares on log prices.
@@ -35,6 +36,7 @@ Calibration:
 With spikes: after step 1, short-lived excursions far above the local (rolling-median)
 level are separated into Y and their frequency, size and decay are fitted; step 1 is
 then repeated without them, and steps 2-3 run on what remains (X).
+With regimes: step 3 instead fits K volatility regimes to the residuals (see regimes.py).
 """
 
 from dataclasses import asdict, dataclass
@@ -42,7 +44,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
-from src.models.regimes import stationary_distribution
+from src.models.regimes import fit_regimes, stationary_distribution
 
 TRADING_DAYS_PER_YEAR = 252
 SPIKE_THRESHOLD = 4.0  # robust sds above the local median that mark a spike day
@@ -290,11 +292,16 @@ def fit_spikes(y: np.ndarray, noise_sd, cutoff_sds: float = 2.0, winter=None) ->
     }
 
 
-def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) -> PriceModelParams:
+def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False,
+        regimes: int = 1, fat_tails: bool = False) -> PriceModelParams:
     """Calibrate the model to a daily price series (trading days only, prices > 0).
 
     spikes=True separates a fast spike factor before fitting the slow factor.
+    regimes > 1 fits that many volatility regimes to the slow factor's shocks instead of a
+    single sigma plus jumps; fat_tails=True makes the shocks within each regime Student-t.
     """
+    if fat_tails and regimes < 2:
+        raise ValueError("fat_tails needs regimes > 1")
     prices = prices.dropna().sort_index()
     if (prices <= 0).any():
         raise ValueError("Prices must be positive to take logs")
@@ -315,7 +322,18 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) ->
     phi, resid = fit_ar1(x)
     if not 0 < phi < 1:
         raise ValueError(f"No mean reversion found (phi = {phi:.4f})")
-    mix = fit_jump_mixture(resid, jump_threshold)
+
+    if regimes > 1:
+        reg = fit_regimes(resid, regimes, fat_tails=fat_tails)
+        shares = stationary_distribution(reg["P"])
+        rms = float(np.sqrt(shares @ reg["sigmas"] ** 2))  # long-run average sd
+        mix = {"sigma": rms, "p": 0.0, "m": 0.0, "s": 0.0}
+        regime = {"regime_sigmas": tuple(map(float, reg["sigmas"])),
+                  "regime_transition": tuple(tuple(map(float, row)) for row in reg["P"]),
+                  "regime_df": reg["df"]}
+    else:
+        mix = fit_jump_mixture(resid, jump_threshold)
+        regime = {}
 
     params = PriceModelParams(
         *map(float, coef),
@@ -325,6 +343,7 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False) ->
         jump_mean=mix["m"],
         jump_sd=mix["s"],
         **spike,
+        **regime,
     )
     # Upward jumps lift the long-run average log price; the seasonal fit absorbed that lift
     # into mu. Remove it so simulation (which adds them) isn't biased up. Spikes need no
