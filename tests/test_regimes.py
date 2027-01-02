@@ -266,6 +266,18 @@ def test_simulated_shock_is_capped_however_extreme_the_draw():
     assert np.isclose(capped[1], -capped[3]) and capped[2] == 0
 
 
+def test_fit_with_fat_tails_recovers_the_model_and_uses_it_for_probabilities():
+
+    prices = simulate(FAT, DATES, n_paths=1, seed=3)[0]
+    est = fit(prices, regimes=3, fat_tails=True)
+
+    assert 3.5 < est.regime_df < 7.5
+    assert np.allclose(est.regime_sigmas, FAT.regime_sigmas, rtol=0.20)
+    assert est.to_dict()["regime_df"] == est.regime_df
+    normal = PriceModelParams(**{**est.__dict__, "regime_df": None})
+    assert not np.allclose(regime_probabilities(prices, est), regime_probabilities(prices, normal), atol=0.05)
+
+
 def test_fat_tails_without_regimes_is_an_error():
 
     with pytest.raises(ValueError, match="regimes"):
