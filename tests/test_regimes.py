@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from src.models.price_model import PriceModelParams
 from src.models.regimes import MIN_SIGMA_SHARE, fit_regimes, forward_backward, stationary_distribution
 
 P2 = np.array([[0.98, 0.02], [0.05, 0.95]])     # calm lasts ~50 days, turbulent ~20
@@ -129,3 +130,17 @@ def test_fit_regimes_warns_only_when_it_runs_out_of_iterations():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         fit_regimes(resid, k=2, n_starts=1)
+
+
+BASE = dict(mu=np.log(3.0), a1=0.06, b1=0.02, a2=0.03, b2=-0.01, kappa=0.025,
+            jump_prob=0.0, jump_mean=0.0, jump_sd=0.0)
+
+
+def test_regime_summary_reports_durations_shares_and_annual_volatility():
+
+    two = PriceModelParams(**BASE, sigma=0.04, regime_sigmas=tuple(SIG2), regime_transition=tuple(map(tuple, P2)))
+    d = two.to_dict()
+
+    assert np.allclose(d["regime_durations_days"], [50, 20])
+    assert np.allclose(d["regime_shares"], [5 / 7, 2 / 7])
+    assert np.allclose(d["regime_annual_vols"], SIG2 * np.sqrt(252))
