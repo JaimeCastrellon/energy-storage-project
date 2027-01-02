@@ -233,6 +233,17 @@ def test_regime_probabilities_put_a_shock_on_the_day_it_happened():
     assert probs[2].idxmax() == probs.index[150] and probs.iloc[150, 2] > 0.99
 
 
+def test_regime_probabilities_handle_missing_and_unsorted_prices():
+
+    prices = shocked_prices(150)
+    gappy = prices.copy()
+    gappy.iloc[40] = np.nan
+
+    assert regime_probabilities(gappy, REGIMES).index.equals(prices.index.delete(40))
+    pd.testing.assert_frame_equal(regime_probabilities(prices.iloc[::-1], REGIMES),
+                                  regime_probabilities(prices, REGIMES))
+
+
 FAT = PriceModelParams(**{**REGIMES.__dict__, "regime_df": 5.0})
 
 
