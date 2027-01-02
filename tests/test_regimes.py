@@ -2,10 +2,11 @@ import itertools
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import stats
 
-from src.models.price_model import PriceModelParams
+from src.models.price_model import PriceModelParams, seasonal_mean, simulate
 from src.models.regimes import MIN_SIGMA_SHARE, fit_regimes, forward_backward, stationary_distribution
 
 P2 = np.array([[0.98, 0.02], [0.05, 0.95]])     # calm lasts ~50 days, turbulent ~20
@@ -134,6 +135,37 @@ def test_fit_regimes_warns_only_when_it_runs_out_of_iterations():
 
 BASE = dict(mu=np.log(3.0), a1=0.06, b1=0.02, a2=0.03, b2=-0.01, kappa=0.025,
             jump_prob=0.0, jump_mean=0.0, jump_sd=0.0)
+REGIMES = PriceModelParams(**BASE, sigma=0.04, regime_sigmas=(0.02, 0.045, 0.11),
+                           regime_transition=((0.985, 0.014, 0.001),
+                                              (0.04, 0.95, 0.01),
+                                              (0.02, 0.13, 0.85)))
+DATES = pd.bdate_range("2000-01-03", periods=252 * 20)
+
+
+def daily_shocks(prices, params):
+    """The slow factor's shocks eps_t = x_t - phi x_t-1, one row per day after the first."""
+    x = np.log(prices).sub(seasonal_mean(prices.index, params), axis=0)
+    return x.iloc[1:].to_numpy() - params.phi * x.iloc[:-1].to_numpy()
+
+
+def test_simulated_shocks_have_the_long_run_regime_volatility():
+
+    paths = simulate(REGIMES, DATES[:2000], n_paths=200, seed=5)
+    shocks = daily_shocks(paths, REGIMES)
+    long_run_sd = np.sqrt(REGIMES.regime_shares @ np.array(REGIMES.regime_sigmas) ** 2)
+
+    assert abs(shocks.std() - long_run_sd) / long_run_sd < 0.03
+    assert pd.Series(shocks.ravel()).kurt() > 3     # a mix of regimes has fat tails
+
+
+def test_first_shock_follows_one_transition_from_the_starting_regime():
+
+    P, variances = np.array(REGIMES.regime_transition), np.array(REGIMES.regime_sigmas) ** 2
+    for k in range(3):
+        paths = simulate(REGIMES, DATES[:2], n_paths=200_000, seed=2, regime0=np.eye(3)[k])
+        # regime0 is today's regime; tomorrow's shock comes from tomorrow's regime.
+        expected = np.sqrt(P[k] @ variances)
+        assert abs(daily_shocks(paths, REGIMES)[0].std() - expected) / expected < 0.015
 
 
 def test_regime_summary_reports_durations_shares_and_annual_volatility():
