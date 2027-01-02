@@ -6,7 +6,13 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from src.models.price_model import PriceModelParams, seasonal_mean, simulate
+from src.models.price_model import (
+    MAX_SHOCK_SDS,
+    PriceModelParams,
+    _fat_tailed,
+    seasonal_mean,
+    simulate,
+)
 from src.models.regimes import MIN_SIGMA_SHARE, fit_regimes, forward_backward, stationary_distribution
 
 P2 = np.array([[0.98, 0.02], [0.05, 0.95]])     # calm lasts ~50 days, turbulent ~20
@@ -176,3 +182,25 @@ def test_regime_summary_reports_durations_shares_and_annual_volatility():
     assert np.allclose(d["regime_durations_days"], [50, 20])
     assert np.allclose(d["regime_shares"], [5 / 7, 2 / 7])
     assert np.allclose(d["regime_annual_vols"], SIG2 * np.sqrt(252))
+
+
+FAT = PriceModelParams(**{**REGIMES.__dict__, "regime_df": 5.0})
+
+
+def test_fat_tailed_simulation_keeps_the_volatility_but_has_more_extreme_moves():
+
+    normal, fat = (daily_shocks(simulate(p, DATES[:2], n_paths=400_000, seed=2, regime0=[1, 0, 0]), p)[0]
+                   for p in (REGIMES, FAT))
+
+    assert abs(fat.std() / normal.std() - 1) < 0.02
+    assert (np.abs(fat) > 0.10).mean() > 1.5 * (np.abs(normal) > 0.10).mean()
+    assert np.abs(fat).max() <= MAX_SHOCK_SDS * 0.11 + 1e-9
+    assert (np.sign(fat) == np.sign(normal)).all()          # same draws, only the size changes
+
+
+def test_simulated_shock_is_capped_however_extreme_the_draw():
+
+    capped = _fat_tailed(np.array([-30.0, -1.0, 0.0, 1.0, 30.0]), df=3.0)
+
+    assert np.allclose(capped[[0, 4]], [-MAX_SHOCK_SDS, MAX_SHOCK_SDS])
+    assert np.isclose(capped[1], -capped[3]) and capped[2] == 0
