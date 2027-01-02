@@ -43,10 +43,12 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
+from scipy.special import ndtr, stdtrit
 
 from src.models.regimes import fit_regimes, stationary_distribution
 
 TRADING_DAYS_PER_YEAR = 252
+MAX_SHOCK_SDS = 10.0  # cap on simulated fat-tailed shocks, in sds of the day's regime
 SPIKE_THRESHOLD = 4.0  # robust sds above the local median that mark a spike day
 WINTER_MONTHS = (11, 12, 1, 2, 3)  # heating season: spike_prob applies, else spike_prob_off
 
@@ -352,12 +354,24 @@ def fit(prices: pd.Series, jump_threshold: float = 4.0, spikes: bool = False,
     return params
 
 
+def _fat_tailed(eps: np.ndarray, df: float) -> np.ndarray:
+    """Turn standard normal draws into Student-t draws with sd 1, matching percentiles.
+
+    Using the same normal draws keeps random numbers common across models. Draws are capped at
+    MAX_SHOCK_SDS: the exponential of a t has an infinite mean, so without a cap the average
+    simulated price would hang on a handful of absurd draws.
+    """
+    t = stdtrit(df, ndtr(-np.abs(eps))) * np.sqrt((df - 2) / df)    # lower tail: accurate far out
+    return np.sign(eps) * np.minimum(-t, MAX_SHOCK_SDS)
+
+
 def simulate(params: PriceModelParams, dates, n_paths: int, x0: float = 0.0,
-             seed: int | None = None) -> pd.DataFrame:
+             seed: int | None = None, regime0=None) -> pd.DataFrame:
     """Simulate price paths on the given trading dates. Rows = dates, columns = paths.
 
     x0 is the starting deviation from the seasonal mean (log terms) on the first date;
-    the spike factor starts at zero.
+    the spike factor starts at zero. regime0 gives the regime probabilities on the first date;
+    by default the long-run shares.
 
     Every random draw is made each day whether it is used or not, so the same seed gives
     the same shocks under any parameters (common random numbers): comparing two models
@@ -371,12 +385,27 @@ def simulate(params: PriceModelParams, dates, n_paths: int, x0: float = 0.0,
     x[0] = x0
     phi, phi_s = params.phi, params.phi_spike
     spike_prob = params.spike_prob_on(dates)
+
+    # Volatility regime of each path; one regime with sigma when the model has none.
+    if params.n_regimes:
+        sigmas = np.array(params.regime_sigmas)
+        cum_P = np.cumsum(params.regime_transition, axis=1)
+        start = params.regime_shares if regime0 is None else np.asarray(regime0, dtype=float)
+    else:
+        sigmas, cum_P, start = np.array([params.sigma]), np.ones((1, 1)), np.ones(1)
+    regime_u0 = rng.random(n_paths)
+    regime = np.minimum((regime_u0[:, None] > np.cumsum(start / start.sum())).sum(axis=1), len(sigmas) - 1)
+
     for t in range(1, n):
-        eps, jump_u, jump_z, spike_u, spike_e = (
+        eps, jump_u, jump_z, spike_u, spike_e, regime_u = (
             rng.standard_normal(n_paths), rng.random(n_paths), rng.standard_normal(n_paths),
-            rng.random(n_paths), rng.standard_exponential(n_paths))
+            rng.random(n_paths), rng.standard_exponential(n_paths), rng.random(n_paths))
+        if params.regime_df is not None:
+            eps = _fat_tailed(eps, params.regime_df)
         jump = jump_u < params.jump_prob
-        x[t] = phi * x[t - 1] + params.sigma * eps + jump * (params.jump_mean + params.jump_sd * jump_z)
+        # Move each path from yesterday's regime to today's, then draw today's shock from it.
+        regime = np.minimum((regime_u[:, None] > cum_P[regime]).sum(axis=1), len(sigmas) - 1)
+        x[t] = phi * x[t - 1] + sigmas[regime] * eps + jump * (params.jump_mean + params.jump_sd * jump_z)
         spike = spike_u < spike_prob[t]
         y[t] = phi_s * y[t - 1] + spike * (params.spike_floor + params.spike_mean * spike_e)
     log_p = seasonal_mean(dates, params)[:, None] + x + y
